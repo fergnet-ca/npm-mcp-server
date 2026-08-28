@@ -11,14 +11,17 @@ from typing import Any, Callable, Literal, ParamSpec, TypeVar
 
 import httpx
 from dotenv import load_dotenv
-from mcp.server.fastmcp import FastMCP
+try:  # mcp >= 2.0
+    from mcp.server.mcpserver import MCPServer
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as MCPServer
 
 APP_NAME = "nginx-proxy-manager"
 ENV_PATH = Path.home() / ".hermes" / ".env"
 DEFAULT_TIMEOUT = 30.0
 TOKEN_TTL_SECONDS = 10 * 60
 
-mcp = FastMCP(
+mcp = MCPServer(
     APP_NAME,
     instructions=(
         "A fuller Nginx Proxy Manager MCP server modeled on adamgell/nginx-proxy-manager-mcp, "
@@ -1046,4 +1049,4 @@ def npm_get(path: str) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    mcp.run(transport="stdio")
