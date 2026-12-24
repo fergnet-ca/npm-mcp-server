@@ -8,8 +8,8 @@ Two providers: `letsencrypt` (issued and auto-renewed by NPM) and `other`
 
 | Tool | Use when |
 |---|---|
-| `npm_list_certificates` | Survey certificates and expiry (`expires_on`); resolve an ID. Supports `expand=owner`. |
-| `npm_get_certificate` | Inspect one certificate (domains, provider, meta, expiry). |
+| `npm_list_certificates` | Survey certificates and expiry (`expires_on`); resolve an ID. `expand` accepts one relation or a list: `owner`, `proxy_hosts`, `redirection_hosts`, `dead_hosts`, `streams`. |
+| `npm_get_certificate` | Inspect one certificate (domains, provider, meta, expiry). Same `expand` relations as the list tool. |
 | `npm_create_certificate` | Issue a new Let's Encrypt cert or upload a custom one. |
 | `npm_renew_certificate` | Force an immediate renewal of a Let's Encrypt cert. |
 | `npm_delete_certificate` | Remove a certificate. |

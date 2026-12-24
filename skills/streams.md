@@ -9,8 +9,8 @@ Note the API path is `/api/nginx/streams`.
 
 | Tool | Use when |
 |---|---|
-| `npm_list_streams` | Survey streams; resolve an ID from `incoming_port`. Supports `expand=owner|certificate`. |
-| `npm_get_stream` | Inspect one stream before updating. |
+| `npm_list_streams` | Survey streams; resolve an ID from `incoming_port`. `expand` accepts one relation or a list: `owner`, `certificate`. |
+| `npm_get_stream` | Inspect one stream before updating. Same `expand` relations as the list tool. |
 | `npm_create_stream` | Add a TCP/UDP forward. |
 | `npm_update_stream` | Change fields (partial update). |
 | `npm_delete_stream` | Remove a stream. |

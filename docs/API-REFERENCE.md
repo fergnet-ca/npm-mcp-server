@@ -224,7 +224,9 @@ PUT: partial update, `minProperties: 1`, same patch semantics.
 
 ### GET /api/nginx/certificates
 
-Optional `expand=owner`, `query` search.
+Optional `expand=owner,proxy_hosts,redirection_hosts,dead_hosts,streams`
+(comma-separated; the backend rejects unknown relations with a `500`),
+`query` search.
 
 ### POST /api/nginx/certificates
 
@@ -250,7 +252,7 @@ can take a while (the route sets a 15-minute request timeout) — Let's Encrypt
 must be able to reach the domain (HTTP-01) or the DNS provider must work
 (DNS-01).
 
-### GET /api/nginx/certificates/{certID} — optional `expand=owner`.
+### GET /api/nginx/certificates/{certID} — optional `expand` (same relations as the list).
 
 ### POST /api/nginx/certificates/{certID}/renew
 
@@ -297,8 +299,9 @@ uploading, or creating a new one.
 
 ### GET /api/nginx/access-lists
 
-Optional `expand=owner,items,clients,proxy_hosts`; `query` searches `name`.
-Every row includes `proxy_host_count`.
+Optional `expand=owner,items,clients`; `query` searches `name`.
+`proxy_hosts` is **get-only** upstream (the list query's allowGraph rejects
+it with a `500`). Every row includes `proxy_host_count`.
 
 ### POST /api/nginx/access-lists
 
@@ -313,7 +316,7 @@ rules).
 - `clients[]`: `{address, directive}` where `directive` is `"allow"|"deny"`
   and `address` is IPv4/IPv6, CIDR, or `"all"`.
 
-### GET /api/nginx/access-lists/{listID} — optional `expand` as above.
+### GET /api/nginx/access-lists/{listID} — optional `expand=owner,items,clients,proxy_hosts`.
 
 Item passwords are **masked in every response**: `password` is `""` and a
 `hint` field shows the first character plus asterisks. Never treat the
@@ -428,10 +431,10 @@ Setting object: `{id, name, description, value, meta}`.
 
 ## 10. Audit log — `/api/audit-log`
 
-- `GET /api/audit-log` — optional `expand`, `query`. Returns all entries
+- `GET /api/audit-log` — optional `expand=user`, `query`. Returns all entries
   (newest first in practice); **no server-side limit/offset parameters** —
   paginate client-side.
-- `GET /api/audit-log/{eventID}` — single entry, optional `expand`.
+- `GET /api/audit-log/{eventID}` — single entry, optional `expand=user`.
 
 Entry object: `{id, user_id, created_on, action, object_type, object_id,
 meta}`. `action` ∈ `created|updated|deleted|enabled|disabled|login` (per

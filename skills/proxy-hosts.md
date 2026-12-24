@@ -8,8 +8,8 @@ resource. API details: `docs/API-REFERENCE.md` §2.
 
 | Tool | Use when |
 |---|---|
-| `npm_list_proxy_hosts` | Survey existing hosts; resolve an ID from a domain name. Supports `expand=owner|certificate|access_list`. |
-| `npm_get_proxy_host` | Inspect one host by ID before updating or deleting. |
+| `npm_list_proxy_hosts` | Survey existing hosts; resolve an ID from a domain name. `expand` accepts one relation or a list: `owner`, `certificate`, `access_list`. |
+| `npm_get_proxy_host` | Inspect one host by ID before updating or deleting. Same `expand` relations as the list tool. |
 | `npm_create_proxy_host` | Add a new domain → upstream mapping. |
 | `npm_update_proxy_host` | Change fields on an existing host (partial update). |
 | `npm_delete_proxy_host` | Remove a host (soft delete; frees its domain names). |

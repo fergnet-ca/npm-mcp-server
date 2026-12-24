@@ -7,7 +7,7 @@ resources exist. API details: `docs/API-REFERENCE.md` §10 and §12.
 
 | Tool | Use when |
 |---|---|
-| `npm_get_audit_log` | Review recent changes (`limit`/`offset` paginate client-side). |
+| `npm_get_audit_log` | Review recent changes (`limit`/`offset` paginate client-side; `expand="user"` adds the acting user to each entry). |
 | `npm_get_hosts_report` | Count proxy/redirection/dead/stream hosts for the token's visibility. |
 
 The raw API also exposes `GET /api/audit-log/{id}` (single entry),

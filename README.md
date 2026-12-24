@@ -136,9 +136,9 @@ skill resources (a warning is printed to stderr).
 Set `MCP_META_TOOLS=true` to replace the 53 typed tools with two meta-tools:
 
 - **`npm_discover(query)`** — searches tool names and descriptions and returns
-  the matching tools with their input schemas (compact JSON). An empty query
-  returns the full catalog. Works with no NPM credentials configured (it is a
-  pure schema lookup).
+  the matching tools with their input schemas and annotation hints (compact
+  JSON). An empty query returns the full catalog. Works with no NPM credentials
+  configured (it is a pure schema lookup).
 - **`npm_call(tool, args)`** — runs a catalogued tool by name. Arguments are
   validated against the tool's input schema (the SDK's own pydantic validation)
   before dispatch, and the structured result is returned unchanged. Unknown
@@ -171,6 +171,66 @@ proxy-host `locations` replaces the whole set; access-list `items`/`clients`
 replace; access-list `satisfy_any`/`pass_auth` only apply when `name` is in
 the same request; `certificate_id: "new"` makes NPM issue an inline
 Let's Encrypt certificate.
+
+## Tool annotations
+
+Every tool carries explicit MCP `ToolAnnotations` (`readOnlyHint`,
+`destructiveHint`, `idempotentHint`, `openWorldHint`) from a single
+per-tool catalogue in `server.py`. `tools/list` returns them in typed mode,
+and `npm_discover` returns the same hints per catalogued tool in meta mode.
+Classification is audited against the upstream NPM backend and a live
+2.17.1 instance:
+
+- **read** (`npm_list_*`, `npm_get_*`, status checks, `npm_test_http_challenge`,
+  `npm_get`): `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: true`
+  — none of these mutate NPM configuration (the ACME test-http probe only
+  checks domain reachability).
+- **create / enable / renew**: `readOnlyHint: false`, `destructiveHint: false`,
+  `idempotentHint: false` — each call writes a new record, flips state (and
+  errors upstream when re-toggling the current state), or re-issues a
+  certificate; none is idempotent without evidence.
+- **update**: `readOnlyHint: false`, `destructiveHint: true`,
+  `idempotentHint: false` — NPM `PUT` replaces set-shaped fields wholesale
+  (`locations`, access-list `items`/`clients`, `roles`, `domain_names`).
+- **delete / disable**: `readOnlyHint: false`, `destructiveHint: true`,
+  `idempotentHint: false`.
+- **`npm_call`** is conservatively marked non-read-only and destructive
+  because runtime dispatch can execute any catalogued tool. **`npm_discover`**
+  is read-only with `openWorldHint: false` (pure local catalogue lookup).
+
+**Annotations are hints, not authorization.** They advise clients about what a
+tool *may* do; they never gate anything. Enforcement stays where it was:
+`NPM_READ_ONLY` blocks write tools by name prefix, and
+`MCP_TOOLS_ALLOW`/`MCP_TOOLS_DENY` filter the registered catalogue — a client
+that ignores hints cannot bypass either policy, and a mis-set hint cannot
+weaken it. Regression tests assert the hints cannot drift from the actual
+policy classification.
+
+## Expand relations
+
+List/get tools that support NPM relation expansion accept `expand` as a
+single relation, a comma-separated string, or a list of relations; values are
+validated against the per-endpoint matrix below (duplicates are removed and
+the result is encoded comma-separated for NPM). Unsupported relations are
+rejected client-side — upstream answers them with a `500`. Validated against
+the upstream backend source and a live NPM 2.17.1 instance:
+
+| Resource | list | get | Relations |
+|---|---|---|---|
+| proxy hosts | `npm_list_proxy_hosts` | `npm_get_proxy_host` | `owner`, `access_list`, `certificate` |
+| certificates | `npm_list_certificates` | `npm_get_certificate` | `owner`, `proxy_hosts`, `redirection_hosts`, `dead_hosts`, `streams` |
+| access lists | `npm_list_access_lists` | `npm_get_access_list` | `owner`, `items`, `clients` (+ `proxy_hosts` on get only) |
+| redirection hosts | `npm_list_redirection_hosts` | `npm_get_redirection_host` | `owner`, `certificate` |
+| dead hosts | `npm_list_dead_hosts` | `npm_get_dead_host` | `owner`, `certificate` |
+| streams | `npm_list_streams` | `npm_get_stream` | `owner`, `certificate` |
+| users | `npm_list_users` | `npm_get_user` | `permissions` |
+| audit log | `npm_get_audit_log` | — | `user` |
+
+Settings, reports and DNS providers have no upstream expansion, so their tools
+advertise none. Example: `npm_list_proxy_hosts(expand=["owner", "certificate"])`
+or `npm_get_access_list(id=3, expand="items,clients,proxy_hosts")`. Expanded
+related objects ride along in the normal `data` envelope; access-list item
+passwords stay masked upstream (see the redaction notes in the issue #2 work).
 
 ## Compatibility notes
 
@@ -205,16 +265,18 @@ and timeouts, payload construction, partial updates and empty-update
 rejection, input validation, secret-redaction baseline, read-only and
 allow/deny policies, typed AND meta modes (isolated module loads),
 `npm_discover`/`npm_call` (malformed args, denied/unknown tools, 53/53
-parity), streamable HTTP (health, missing/invalid bearer, initialize,
-session, tools/list/call, resources/list/read) and stdio, plus a golden
-contract snapshot (`tests/golden/contract.json`: tool count/names/
-descriptions/input-schema fingerprints + resource URIs for both modes) that
-later refactors diff against.
+parity), tool annotation catalogue drift checks (issue #1), multi-value
+expand encoding and the per-endpoint relation matrix (issue #9), streamable
+HTTP (health, missing/invalid bearer, initialize, session,
+tools/list/call, resources/list/read) and stdio, plus a golden contract
+snapshot (`tests/golden/contract.json`: tool count/names/descriptions/
+input-schema fingerprints + resource URIs for both modes) that later
+refactors diff against.
 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 92 tests, ~40s
+.venv/bin/python -m pytest -q          # 119 tests, ~50s
 ```
 
 Regenerate the golden snapshot after an approved contract change (then commit

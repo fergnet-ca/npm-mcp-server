@@ -8,8 +8,8 @@ An access list protects one or more proxy hosts with HTTP basic auth
 
 | Tool | Use when |
 |---|---|
-| `npm_list_access_lists` | Survey lists; resolve an ID from name. Supports `expand=owner|items|clients|proxy_hosts`. |
-| `npm_get_access_list` | Inspect one list before updating (use `expand=items,clients` to see current entries). |
+| `npm_list_access_lists` | Survey lists; resolve an ID from name. `expand` accepts one relation or a list: `owner`, `items`, `clients` (`proxy_hosts` is get-only upstream). |
+| `npm_get_access_list` | Inspect one list before updating (use `expand="items,clients"` or `expand=["items","clients","proxy_hosts"]` to see current entries). |
 | `npm_create_access_list` | Create a list; only `name` is required. |
 | `npm_update_access_list` | Change name/flags or replace items/clients. |
 | `npm_delete_access_list` | Remove a list; hosts using it fall back to public (`access_list_id: 0`). |
@@ -49,5 +49,5 @@ directive `allow`|`deny`, address IPv4/IPv6/CIDR or `"all"`).
 - Forgetting that `items`/`clients` replace: a partial-looking update that
   omits existing users deletes them.
 - Deleting a list referenced by hosts resets those hosts to public — verify
-  with `expand=proxy_hosts` before deleting.
+  with `npm_get_access_list(id, expand="proxy_hosts")` before deleting.
 - `proxy_host_count` on list rows tells you how many hosts reference a list.

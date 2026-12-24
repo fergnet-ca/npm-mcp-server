@@ -51,8 +51,10 @@ from pydantic import ValidationError
 try:  # mcp >= 2.0
     from mcp.server.mcpserver import MCPServer
     from mcp.server.transport_security import TransportSecuritySettings
+    from mcp.types import ToolAnnotations
 except ImportError:  # mcp 1.x (stdio only)
     from mcp.server.fastmcp import FastMCP as MCPServer
+    from mcp.types import ToolAnnotations
     TransportSecuritySettings = None  # type: ignore[assignment]
 try:  # SDK Tool objects: input-schema generation + argument validation (mcp >= 2.0)
     from mcp.server.mcpserver.tools.base import Tool
@@ -76,6 +78,94 @@ WRITE_TOOL_PREFIXES = (
     "npm_disable_",
     "npm_renew_",
 )
+
+# Issue #1: the single explicit per-tool annotation catalogue. Consumed by
+# BOTH typed registration (the @tool decorator passes it to mcp.tool /
+# Tool.from_function) and meta mode (npm_discover returns it per tool).
+#
+# Hints are advisory only: enforcement stays prefix/policy-based
+# (NPM_READ_ONLY blocking, MCP_TOOLS_ALLOW/DENY) and never consults them.
+#
+# Classification rationale (audited against upstream backend source and a
+# live NPM 2.17.1 instance):
+# - reads/list/get/status: no configuration mutation (test-http only probes
+#   domain reachability).
+# - creates/updates/toggles/renewals: NOT idempotent without evidence — each
+#   call writes a new record, replaces whole sets, re-issues a certificate, or
+#   errors upstream when re-toggling the current state.
+# - deletes/disables/updates: destructive — rows are removed and set-shaped
+#   fields (locations, items, clients, roles, domain_names) replace wholesale.
+# - openWorldHint: every NPM tool talks to a remote instance; npm_discover is
+#   a pure local catalogue lookup (works without credentials).
+_READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
+_CREATE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
+_UPDATE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+_DELETE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+_ENABLE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
+_DISABLE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+_RENEW = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
+_META_DISCOVER = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+# npm_call dispatches any catalogued tool at runtime, so it is conservatively
+# marked non-read-only and potentially destructive (issue #1).
+_META_CALL = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+
+TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
+    "npm_config_status": _READ,
+    "npm_auth_status": _READ,
+    "npm_list_proxy_hosts": _READ,
+    "npm_get_proxy_host": _READ,
+    "npm_create_proxy_host": _CREATE,
+    "npm_update_proxy_host": _UPDATE,
+    "npm_delete_proxy_host": _DELETE,
+    "npm_enable_proxy_host": _ENABLE,
+    "npm_disable_proxy_host": _DISABLE,
+    "npm_list_certificates": _READ,
+    "npm_get_certificate": _READ,
+    "npm_list_dns_providers": _READ,
+    "npm_test_http_challenge": _READ,
+    "npm_create_certificate": _CREATE,
+    "npm_renew_certificate": _RENEW,
+    "npm_delete_certificate": _DELETE,
+    "npm_list_access_lists": _READ,
+    "npm_get_access_list": _READ,
+    "npm_create_access_list": _CREATE,
+    "npm_update_access_list": _UPDATE,
+    "npm_delete_access_list": _DELETE,
+    "npm_get_hosts_report": _READ,
+    "npm_list_redirection_hosts": _READ,
+    "npm_get_redirection_host": _READ,
+    "npm_create_redirection_host": _CREATE,
+    "npm_update_redirection_host": _UPDATE,
+    "npm_delete_redirection_host": _DELETE,
+    "npm_enable_redirection_host": _ENABLE,
+    "npm_disable_redirection_host": _DISABLE,
+    "npm_list_dead_hosts": _READ,
+    "npm_get_dead_host": _READ,
+    "npm_create_dead_host": _CREATE,
+    "npm_update_dead_host": _UPDATE,
+    "npm_delete_dead_host": _DELETE,
+    "npm_enable_dead_host": _ENABLE,
+    "npm_disable_dead_host": _DISABLE,
+    "npm_list_streams": _READ,
+    "npm_get_stream": _READ,
+    "npm_create_stream": _CREATE,
+    "npm_update_stream": _UPDATE,
+    "npm_delete_stream": _DELETE,
+    "npm_enable_stream": _ENABLE,
+    "npm_disable_stream": _DISABLE,
+    "npm_get_audit_log": _READ,
+    "npm_list_users": _READ,
+    "npm_get_user": _READ,
+    "npm_create_user": _CREATE,
+    "npm_update_user": _UPDATE,
+    "npm_delete_user": _DELETE,
+    "npm_list_settings": _READ,
+    "npm_get_setting": _READ,
+    "npm_update_setting": _UPDATE,
+    "npm_get": _READ,
+    "npm_discover": _META_DISCOVER,
+    "npm_call": _META_CALL,
+}
 USER_ROLES = {"admin", "user"}
 SETTING_VALUES = {"congratulations", "404", "444", "redirect", "html"}
 
@@ -190,6 +280,15 @@ CertificateProvider = Literal["letsencrypt", "other"]
 KeyType = Literal["rsa", "ecdsa"]
 CertificateRef = int | Literal["new"]
 SettingValue = Literal["congratulations", "404", "444", "redirect", "html"]
+# Issue #9: per-endpoint expand relations audited against the upstream NPM
+# backend (models allowGraph + routes) and verified live on NPM 2.17.1.
+HostExpand = Literal["owner", "certificate"]
+ProxyHostExpand = Literal["owner", "access_list", "certificate"]
+CertificateExpand = Literal["owner", "proxy_hosts", "redirection_hosts", "dead_hosts", "streams"]
+AccessListExpand = Literal["owner", "items", "clients"]
+AccessListGetExpand = Literal["owner", "items", "clients", "proxy_hosts"]
+UserExpand = Literal["permissions"]
+AuditLogExpand = Literal["user"]
 
 
 def _tool_error(message: str, **extra: Any) -> dict[str, Any]:
@@ -269,22 +368,39 @@ _POLICY_EXCLUDED: set[str] = set()
 _META_TOOL_NAMES = ("npm_discover", "npm_call")
 
 
+def _tool_annotations(name: str) -> ToolAnnotations:
+    """Look up a tool's annotation hints in the issue #1 catalogue.
+
+    Fails fast at import time if a registered tool has no catalogue entry,
+    so annotations cannot silently drift from the tool surface.
+    """
+
+    entry = TOOL_ANNOTATIONS.get(name)
+    if entry is None:
+        sys.exit(f"[{APP_NAME} mcp] tool '{name}' is missing from TOOL_ANNOTATIONS (issue #1 catalogue).")
+    return ToolAnnotations(**entry)
+
+
 def tool(description: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Register an NPM handler, typed or meta.
 
     Typed mode (default): identical to ``@mcp.tool(description=...)`` applied
-    to the guarded handler. Meta mode: catalogue the handler for
-    npm_discover/npm_call instead of exposing it on the server.
+    to the guarded handler, plus its catalogue annotations. Meta mode:
+    catalogue the handler for npm_discover/npm_call instead of exposing it on
+    the server.
     """
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         guarded = _tool_guard(func)
+        annotations = _tool_annotations(func.__name__)
         if not _META_TOOLS:
-            return mcp.tool(description=description)(guarded)
+            return mcp.tool(description=description, annotations=annotations)(guarded)
         if Tool is None:
             sys.exit("MCP_META_TOOLS=true requires the mcp SDK Tool class (mcp 1.x or 2.x).")
         _TOOL_REGISTRY[func.__name__] = {
-            "tool": Tool.from_function(func, name=func.__name__, description=description),
+            "tool": Tool.from_function(
+                func, name=func.__name__, description=description, annotations=annotations
+            ),
             "fn": guarded,
         }
         return guarded
@@ -298,10 +414,11 @@ def _register_meta_tools() -> None:
     @mcp.tool(
         description=(
             "Search the NPM tool catalog by keyword. Returns matching tool names, "
-            "descriptions and compact input schemas. Invoke a tool with "
-            "npm_call(tool=<name>, args=<arguments>). Works without any NPM "
-            "credentials configured (schema lookup only)."
-        )
+            "descriptions, compact input schemas and annotation hints. Invoke a "
+            "tool with npm_call(tool=<name>, args=<arguments>). Works without any "
+            "NPM credentials configured (schema lookup only)."
+        ),
+        annotations=_tool_annotations("npm_discover"),
     )
     @_tool_guard
     def npm_discover(query: str) -> dict[str, Any]:
@@ -314,11 +431,17 @@ def _register_meta_tools() -> None:
             description = entry["tool"].description
             if needle and needle not in name.lower() and needle not in description.lower():
                 continue
+            annotations = entry["tool"].annotations
             matches.append(
                 {
                     "name": name,
                     "description": description,
                     "input_schema": entry["tool"].parameters,
+                    "annotations": (
+                        annotations.model_dump(by_alias=True, exclude_none=True)
+                        if annotations is not None
+                        else None
+                    ),
                 }
             )
         return {
@@ -334,7 +457,8 @@ def _register_meta_tools() -> None:
             "Run a registered NPM tool by name. Args are validated against the "
             "tool's input schema (see npm_discover) before dispatch; unknown tool "
             "names return close matches."
-        )
+        ),
+        annotations=_tool_annotations("npm_call"),
     )
     @_tool_guard
     async def npm_call(tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -506,12 +630,38 @@ def _validate_http_code(value: int) -> int:
     return value
 
 
-def _validate_expand(expand: str | None, allowed: set[str]) -> str | None:
+def _validate_expand(expand: str | list[str] | None, allowed: set[str]) -> str | None:
+    """Normalize an expand argument into NPM's comma-encoded query value.
+
+    Accepts a single relation (back-compat), a comma-separated string, or a
+    list of relations. Every value is validated against ``allowed`` (upstream
+    rejects unknown relations with a 500, so this is the real guard) and
+    duplicates are removed preserving order. Returns None when nothing is
+    requested.
+    """
+
     if expand is None:
         return None
-    if expand not in allowed:
-        raise ValueError(f"expand must be one of: {', '.join(sorted(allowed))}")
-    return expand
+    if isinstance(expand, str):
+        values = [part.strip() for part in expand.split(",")]
+    elif isinstance(expand, (list, tuple)):
+        values = [str(part).strip() for part in expand]
+    else:
+        raise ValueError("expand must be a string or a list of strings")
+    cleaned: list[str] = []
+    for value in values:
+        if not value:
+            continue
+        if value not in allowed:
+            raise ValueError(f"expand must be one of: {', '.join(sorted(allowed))}")
+        if value not in cleaned:
+            cleaned.append(value)
+    return ",".join(cleaned) or None
+
+
+def _expand_params(expand: str | list[str] | None, allowed: set[str]) -> dict[str, str] | None:
+    validated = _validate_expand(expand, allowed)
+    return {"expand": validated} if validated else None
 
 
 def _validate_api_path(path: str) -> str:
@@ -1026,14 +1176,9 @@ def _request(
     return _tool_error("Nginx Proxy Manager API request failed.", path=clean_path)
 
 
-def _list(path: str, expand: str | None = None, *, allowed_expand: set[str] | None = None) -> dict[str, Any]:
-    validated_expand = _validate_expand(expand, allowed_expand) if allowed_expand else expand
-    params = {"expand": validated_expand} if validated_expand else None
+def _list(path: str, expand: str | list[str] | None = None, *, allowed_expand: set[str] | None = None) -> dict[str, Any]:
+    params = _expand_params(expand, allowed_expand) if allowed_expand else None
     return _request("GET", path, params=params)
-
-
-def _get(path: str, item_id: int) -> dict[str, Any]:
-    return _request("GET", f"{path}/{_validate_id('id', item_id)}")
 
 
 def _delete(path: str, item_id: int) -> dict[str, Any]:
@@ -1079,16 +1224,22 @@ def npm_auth_status() -> dict[str, Any]:
     }
 
 
-@tool(description="List all proxy hosts. Optional expand values include owner, certificate, or access_list.")
+@tool(description="List all proxy hosts. expand accepts one relation or a list: owner, access_list, certificate.")
 @_tool_guard
-def npm_list_proxy_hosts(expand: Literal["owner", "certificate", "access_list"] | None = None) -> dict[str, Any]:
-    return _list("/nginx/proxy-hosts", expand, allowed_expand={"owner", "certificate", "access_list"})
+def npm_list_proxy_hosts(
+    expand: ProxyHostExpand | list[ProxyHostExpand] | None = None,
+) -> dict[str, Any]:
+    return _list("/nginx/proxy-hosts", expand, allowed_expand={"owner", "access_list", "certificate"})
 
 
-@tool(description="Get a specific proxy host by ID.")
+@tool(description="Get a specific proxy host by ID. expand accepts one relation or a list: owner, access_list, certificate.")
 @_tool_guard
-def npm_get_proxy_host(id: int) -> dict[str, Any]:
-    return _get("/nginx/proxy-hosts", id)
+def npm_get_proxy_host(
+    id: int,
+    expand: ProxyHostExpand | list[ProxyHostExpand] | None = None,
+) -> dict[str, Any]:
+    _validate_id("id", id)
+    return _request("GET", f"/nginx/proxy-hosts/{id}", params=_expand_params(expand, {"owner", "access_list", "certificate"}))
 
 
 @tool(description="Create a new proxy host with explicit proxy-host fields only. certificate_id accepts 'new' to have NPM issue a quick Let's Encrypt certificate inline.")
@@ -1197,18 +1348,42 @@ def npm_disable_proxy_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/proxy-hosts", id, "disable")
 
 
-@tool(description="List SSL certificates. Optional expand values include owner.")
+@tool(
+    description=(
+        "List SSL certificates. expand accepts one relation or a list: owner, "
+        "proxy_hosts, redirection_hosts, dead_hosts, streams."
+    )
+)
 @_tool_guard
-def npm_list_certificates(expand: Literal["owner"] | None = None) -> dict[str, Any]:
-    return _list("/nginx/certificates", expand, allowed_expand={"owner"})
+def npm_list_certificates(
+    expand: CertificateExpand | list[CertificateExpand] | None = None,
+) -> dict[str, Any]:
+    return _list(
+        "/nginx/certificates",
+        expand,
+        allowed_expand={"owner", "proxy_hosts", "redirection_hosts", "dead_hosts", "streams"},
+    )
 
 
-@tool(description="Get a specific SSL certificate by ID. Optional expand values include owner.")
+@tool(
+    description=(
+        "Get a specific SSL certificate by ID. expand accepts one relation or a "
+        "list: owner, proxy_hosts, redirection_hosts, dead_hosts, streams."
+    )
+)
 @_tool_guard
-def npm_get_certificate(id: int, expand: Literal["owner"] | None = None) -> dict[str, Any]:
+def npm_get_certificate(
+    id: int,
+    expand: CertificateExpand | list[CertificateExpand] | None = None,
+) -> dict[str, Any]:
     _validate_id("id", id)
-    params = {"expand": _validate_expand(expand, {"owner"})} if expand else None
-    return _request("GET", f"/nginx/certificates/{id}", params=params)
+    return _request(
+        "GET",
+        f"/nginx/certificates/{id}",
+        params=_expand_params(
+            expand, {"owner", "proxy_hosts", "redirection_hosts", "dead_hosts", "streams"}
+        ),
+    )
 
 
 @tool(description="List DNS providers available for Let's Encrypt DNS challenges, with their required credential fields.")
@@ -1266,23 +1441,36 @@ def npm_delete_certificate(id: int) -> dict[str, Any]:
     return _delete("/nginx/certificates", id)
 
 
-@tool(description="List access lists. Optional expand values include owner, items, clients, or proxy_hosts.")
+@tool(
+    description=(
+        "List access lists. expand accepts one relation or a list: owner, items, "
+        "clients. Every row includes proxy_host_count."
+    )
+)
 @_tool_guard
 def npm_list_access_lists(
-    expand: Literal["owner", "items", "clients", "proxy_hosts"] | None = None,
+    expand: AccessListExpand | list[AccessListExpand] | None = None,
 ) -> dict[str, Any]:
-    return _list("/nginx/access-lists", expand, allowed_expand={"owner", "items", "clients", "proxy_hosts"})
+    return _list("/nginx/access-lists", expand, allowed_expand={"owner", "items", "clients"})
 
 
-@tool(description="Get a specific access list by ID. Optional expand values include owner, items, clients, or proxy_hosts.")
+@tool(
+    description=(
+        "Get a specific access list by ID. expand accepts one relation or a list: "
+        "owner, items, clients, proxy_hosts."
+    )
+)
 @_tool_guard
 def npm_get_access_list(
     id: int,
-    expand: Literal["owner", "items", "clients", "proxy_hosts"] | None = None,
+    expand: AccessListGetExpand | list[AccessListGetExpand] | None = None,
 ) -> dict[str, Any]:
     _validate_id("id", id)
-    params = {"expand": _validate_expand(expand, {"owner", "items", "clients", "proxy_hosts"})} if expand else None
-    return _request("GET", f"/nginx/access-lists/{id}", params=params)
+    return _request(
+        "GET",
+        f"/nginx/access-lists/{id}",
+        params=_expand_params(expand, {"owner", "items", "clients", "proxy_hosts"}),
+    )
 
 
 @tool(description="Create a new access list with explicit access-list fields only.")
@@ -1340,16 +1528,24 @@ def npm_get_hosts_report() -> dict[str, Any]:
     return _request("GET", "/reports/hosts")
 
 
-@tool(description="List all redirection hosts. Optional expand values include owner or certificate.")
+@tool(description="List all redirection hosts. expand accepts one relation or a list: owner, certificate.")
 @_tool_guard
-def npm_list_redirection_hosts(expand: Literal["owner", "certificate"] | None = None) -> dict[str, Any]:
+def npm_list_redirection_hosts(
+    expand: HostExpand | list[HostExpand] | None = None,
+) -> dict[str, Any]:
     return _list("/nginx/redirection-hosts", expand, allowed_expand={"owner", "certificate"})
 
 
-@tool(description="Get a specific redirection host by ID.")
+@tool(description="Get a specific redirection host by ID. expand accepts one relation or a list: owner, certificate.")
 @_tool_guard
-def npm_get_redirection_host(id: int) -> dict[str, Any]:
-    return _get("/nginx/redirection-hosts", id)
+def npm_get_redirection_host(
+    id: int,
+    expand: HostExpand | list[HostExpand] | None = None,
+) -> dict[str, Any]:
+    _validate_id("id", id)
+    return _request(
+        "GET", f"/nginx/redirection-hosts/{id}", params=_expand_params(expand, {"owner", "certificate"})
+    )
 
 
 @tool(description="Create a new redirection host. forward_scheme, forward_http_code and forward_domain_name are required by the NPM API.")
@@ -1442,16 +1638,22 @@ def npm_disable_redirection_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/redirection-hosts", id, "disable")
 
 
-@tool(description="List all 404/dead hosts. Optional expand values include owner or certificate.")
+@tool(description="List all 404/dead hosts. expand accepts one relation or a list: owner, certificate.")
 @_tool_guard
-def npm_list_dead_hosts(expand: Literal["owner", "certificate"] | None = None) -> dict[str, Any]:
+def npm_list_dead_hosts(
+    expand: HostExpand | list[HostExpand] | None = None,
+) -> dict[str, Any]:
     return _list("/nginx/dead-hosts", expand, allowed_expand={"owner", "certificate"})
 
 
-@tool(description="Get a specific 404/dead host by ID.")
+@tool(description="Get a specific 404/dead host by ID. expand accepts one relation or a list: owner, certificate.")
 @_tool_guard
-def npm_get_dead_host(id: int) -> dict[str, Any]:
-    return _get("/nginx/dead-hosts", id)
+def npm_get_dead_host(
+    id: int,
+    expand: HostExpand | list[HostExpand] | None = None,
+) -> dict[str, Any]:
+    _validate_id("id", id)
+    return _request("GET", f"/nginx/dead-hosts/{id}", params=_expand_params(expand, {"owner", "certificate"}))
 
 
 @tool(description="Create a new 404/dead host with explicit dead-host fields only.")
@@ -1524,16 +1726,22 @@ def npm_disable_dead_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/dead-hosts", id, "disable")
 
 
-@tool(description="List TCP/UDP streams. Optional expand values include owner.")
+@tool(description="List TCP/UDP streams. expand accepts one relation or a list: owner, certificate.")
 @_tool_guard
-def npm_list_streams(expand: Literal["owner"] | None = None) -> dict[str, Any]:
-    return _list("/nginx/streams", expand, allowed_expand={"owner"})
+def npm_list_streams(
+    expand: HostExpand | list[HostExpand] | None = None,
+) -> dict[str, Any]:
+    return _list("/nginx/streams", expand, allowed_expand={"owner", "certificate"})
 
 
-@tool(description="Get a specific stream by ID.")
+@tool(description="Get a specific stream by ID. expand accepts one relation or a list: owner, certificate.")
 @_tool_guard
-def npm_get_stream(id: int) -> dict[str, Any]:
-    return _get("/nginx/streams", id)
+def npm_get_stream(
+    id: int,
+    expand: HostExpand | list[HostExpand] | None = None,
+) -> dict[str, Any]:
+    _validate_id("id", id)
+    return _request("GET", f"/nginx/streams/{id}", params=_expand_params(expand, {"owner", "certificate"}))
 
 
 @tool(description="Create a TCP/UDP stream. incoming_port, forwarding_host and forwarding_port are required; tcp_forwarding defaults to true upstream.")
@@ -1611,14 +1819,23 @@ def npm_disable_stream(id: int) -> dict[str, Any]:
     return _toggle("/nginx/streams", id, "disable")
 
 
-@tool(description="Get the audit log. Optionally limit and offset the returned entries client-side.")
+@tool(
+    description=(
+        "Get the audit log. expand accepts one relation or a list: user. "
+        "Optionally limit and offset the returned entries client-side."
+    )
+)
 @_tool_guard
-def npm_get_audit_log(limit: int = 100, offset: int = 0) -> dict[str, Any]:
+def npm_get_audit_log(
+    limit: int = 100,
+    offset: int = 0,
+    expand: AuditLogExpand | list[AuditLogExpand] | None = None,
+) -> dict[str, Any]:
     if limit < 0:
         raise ValueError("limit must be zero or greater")
     if offset < 0:
         raise ValueError("offset must be zero or greater")
-    result = _request("GET", "/audit-log")
+    result = _request("GET", "/audit-log", params=_expand_params(expand, {"user"}))
     if not result.get("ok"):
         return result
     data = result.get("data")
@@ -1629,16 +1846,25 @@ def npm_get_audit_log(limit: int = 100, offset: int = 0) -> dict[str, Any]:
     return result
 
 
-@tool(description="List NPM users.")
+@tool(description="List NPM users. expand accepts one relation or a list: permissions.")
 @_tool_guard
-def npm_list_users() -> dict[str, Any]:
-    return _request("GET", "/users")
+def npm_list_users(
+    expand: UserExpand | list[UserExpand] | None = None,
+) -> dict[str, Any]:
+    return _list("/users", expand, allowed_expand={"permissions"})
 
 
-@tool(description="Get an NPM user by ID. Pass 'me' for the authenticated user.")
+@tool(description="Get an NPM user by ID. Pass 'me' for the authenticated user. expand accepts one relation or a list: permissions.")
 @_tool_guard
-def npm_get_user(user_id: str = "me") -> dict[str, Any]:
-    return _request("GET", f"/users/{_validate_user_id(user_id)}")
+def npm_get_user(
+    user_id: str = "me",
+    expand: UserExpand | list[UserExpand] | None = None,
+) -> dict[str, Any]:
+    return _request(
+        "GET",
+        f"/users/{_validate_user_id(user_id)}",
+        params=_expand_params(expand, {"permissions"}),
+    )
 
 
 @tool(description="Create an NPM user. name, nickname and email are required; optionally roles, is_disabled, and an initial password via auth_secret (auth type 'password').")

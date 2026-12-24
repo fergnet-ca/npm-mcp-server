@@ -130,23 +130,23 @@
       },
       {
         "name": "npm_get_access_list",
-        "description": "Get a specific access list by ID. Optional expand values include owner, items, clients, or proxy_hosts.",
-        "input_schema_sha256": "03c7dbd8ab40bf56e5724d27226bc4b56a53069053ef72da05095398e613c27c"
+        "description": "Get a specific access list by ID. expand accepts one relation or a list: owner, items, clients, proxy_hosts.",
+        "input_schema_sha256": "f5218a26f1911d28735dd3abb83a57b2ba291050e984f3811dc46d9e423e8d09"
       },
       {
         "name": "npm_get_audit_log",
-        "description": "Get the audit log. Optionally limit and offset the returned entries client-side.",
-        "input_schema_sha256": "3ea1c0b85a2eb49366b2c4e6afd93341b65a5fa467586db0887780891dff1200"
+        "description": "Get the audit log. expand accepts one relation or a list: user. Optionally limit and offset the returned entries client-side.",
+        "input_schema_sha256": "e91618bc564324f5ab45ec482a93c9e0e62a856d71ae28c656e2a6031c27694c"
       },
       {
         "name": "npm_get_certificate",
-        "description": "Get a specific SSL certificate by ID. Optional expand values include owner.",
-        "input_schema_sha256": "6b74ede284e47d6cdfe7e6a8d9a1d7abf4634d277b364e1e7c130aadb8f8dab3"
+        "description": "Get a specific SSL certificate by ID. expand accepts one relation or a list: owner, proxy_hosts, redirection_hosts, dead_hosts, streams.",
+        "input_schema_sha256": "0d698041c6b6059e9b75d4bb4f4e3474b2fa48afa38cbde3582eba35c95b5681"
       },
       {
         "name": "npm_get_dead_host",
-        "description": "Get a specific 404/dead host by ID.",
-        "input_schema_sha256": "e4a5fd2c61f789f193a4eb3ce1fe29630dfbbf0a4c5ee5e8406ba44bb30a0db6"
+        "description": "Get a specific 404/dead host by ID. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "39291716c0460d3bdb9c8c590e872bdd42c8750344d3f5c2df4630806bd4b6bb"
       },
       {
         "name": "npm_get_hosts_report",
@@ -155,13 +155,13 @@
       },
       {
         "name": "npm_get_proxy_host",
-        "description": "Get a specific proxy host by ID.",
-        "input_schema_sha256": "3780048a9169261ff83af947772537cb45893ae44cf417f739b424a2eb7b9134"
+        "description": "Get a specific proxy host by ID. expand accepts one relation or a list: owner, access_list, certificate.",
+        "input_schema_sha256": "03908a31677033ad4e4d477e20bd5d649657c83812e212b417927cfebc724730"
       },
       {
         "name": "npm_get_redirection_host",
-        "description": "Get a specific redirection host by ID.",
-        "input_schema_sha256": "1acf2c38414d6bcbbfc2cb16d207b0e40f7f6e56772f0f0014260f1f82daf5d2"
+        "description": "Get a specific redirection host by ID. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "c95db79e1ed9e10ec080abd3ab507b715b1f37e54a8661075a3422f2c105a1cc"
       },
       {
         "name": "npm_get_setting",
@@ -170,28 +170,28 @@
       },
       {
         "name": "npm_get_stream",
-        "description": "Get a specific stream by ID.",
-        "input_schema_sha256": "2138a16313470161813169351c07232960d5abad987c8e8c84da900fcc57aa41"
+        "description": "Get a specific stream by ID. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "c2389e8338d66d018a3174792fd8139b26b9067459a7459bf656373225fde700"
       },
       {
         "name": "npm_get_user",
-        "description": "Get an NPM user by ID. Pass 'me' for the authenticated user.",
-        "input_schema_sha256": "9cb23f49b46256c4f8fd13d8d97048e85ae03ad7cca3876efdd45b6c9e19f4a5"
+        "description": "Get an NPM user by ID. Pass 'me' for the authenticated user. expand accepts one relation or a list: permissions.",
+        "input_schema_sha256": "9d36acf7e39da9ae23810fa281a3f118c85e3549458ec660051897b7e12375af"
       },
       {
         "name": "npm_list_access_lists",
-        "description": "List access lists. Optional expand values include owner, items, clients, or proxy_hosts.",
-        "input_schema_sha256": "ea335a10e87ce027fe32b3490893c6f2d94c96134e751720a8ba8b2e6b752fe4"
+        "description": "List access lists. expand accepts one relation or a list: owner, items, clients. Every row includes proxy_host_count.",
+        "input_schema_sha256": "3519f66a8f8be4381ac177e7382f9397f0f89f6340c6b72ad246c7b1c5c2a5fd"
       },
       {
         "name": "npm_list_certificates",
-        "description": "List SSL certificates. Optional expand values include owner.",
-        "input_schema_sha256": "5d1aa61d7cd4036cea827a8dcbbc19a0b1698e6456bb21b12ba55ac6d8bcee32"
+        "description": "List SSL certificates. expand accepts one relation or a list: owner, proxy_hosts, redirection_hosts, dead_hosts, streams.",
+        "input_schema_sha256": "49d2741d0f458539a8a8c0a80e0b79f6d8eee732fa51b9628ed7f031ee6c8403"
       },
       {
         "name": "npm_list_dead_hosts",
-        "description": "List all 404/dead hosts. Optional expand values include owner or certificate.",
-        "input_schema_sha256": "244a5543452c53399dd4adbe3ae1e36e627dd68102c67ea603a3cb40bf0be8cb"
+        "description": "List all 404/dead hosts. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "391b9cd0aa5cc36f4d191e5c60ca32c6e557cecb16aa07a0efb20ee41647b654"
       },
       {
         "name": "npm_list_dns_providers",
@@ -200,13 +200,13 @@
       },
       {
         "name": "npm_list_proxy_hosts",
-        "description": "List all proxy hosts. Optional expand values include owner, certificate, or access_list.",
-        "input_schema_sha256": "ea766f8c4f0eae28089a9275275d60796d0e29818aabeaf1838f2fd1ca71d546"
+        "description": "List all proxy hosts. expand accepts one relation or a list: owner, access_list, certificate.",
+        "input_schema_sha256": "40c6a0ae32094e56fd05127956fbc22e6a1eaad5fc5c7eafe27cb37234e3ee5c"
       },
       {
         "name": "npm_list_redirection_hosts",
-        "description": "List all redirection hosts. Optional expand values include owner or certificate.",
-        "input_schema_sha256": "fa93c7ab1d46d16f71ab6c4ec4d6eede1c46e2111cd02d302202239e36206a5a"
+        "description": "List all redirection hosts. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "836cc8ab898acede0140ebc796256f3220e39fb128603bca458b6c76796ba2f5"
       },
       {
         "name": "npm_list_settings",
@@ -215,13 +215,13 @@
       },
       {
         "name": "npm_list_streams",
-        "description": "List TCP/UDP streams. Optional expand values include owner.",
-        "input_schema_sha256": "5fc6c822849a8f35e7c7a9e6ace0ef5b6aa8f187de9cae00ad496a9e5992d72a"
+        "description": "List TCP/UDP streams. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "0409d05f38b8a2ad992c3b61d62f4c854eab1f3cec51d63947f217bf5b3e339a"
       },
       {
         "name": "npm_list_users",
-        "description": "List NPM users.",
-        "input_schema_sha256": "04ae65d21aa3120eb768383733649d5e83d92831ed52e955b218869f1eeef74a"
+        "description": "List NPM users. expand accepts one relation or a list: permissions.",
+        "input_schema_sha256": "119b6786a4bd2f9cf8842419e666325145570ffa14655257bf2ec7a34541ff7c"
       },
       {
         "name": "npm_renew_certificate",
@@ -423,7 +423,7 @@
       },
       {
         "name": "npm_discover",
-        "description": "Search the NPM tool catalog by keyword. Returns matching tool names, descriptions and compact input schemas. Invoke a tool with npm_call(tool=<name>, args=<arguments>). Works without any NPM credentials configured (schema lookup only).",
+        "description": "Search the NPM tool catalog by keyword. Returns matching tool names, descriptions, compact input schemas and annotation hints. Invoke a tool with npm_call(tool=<name>, args=<arguments>). Works without any NPM credentials configured (schema lookup only).",
         "input_schema_sha256": "7f50a8439cb2fdc9236cabae645c0160c9cc8737958fcce2f5616d54f64883c2"
       },
       {
@@ -453,23 +453,23 @@
       },
       {
         "name": "npm_get_access_list",
-        "description": "Get a specific access list by ID. Optional expand values include owner, items, clients, or proxy_hosts.",
-        "input_schema_sha256": "03c7dbd8ab40bf56e5724d27226bc4b56a53069053ef72da05095398e613c27c"
+        "description": "Get a specific access list by ID. expand accepts one relation or a list: owner, items, clients, proxy_hosts.",
+        "input_schema_sha256": "f5218a26f1911d28735dd3abb83a57b2ba291050e984f3811dc46d9e423e8d09"
       },
       {
         "name": "npm_get_audit_log",
-        "description": "Get the audit log. Optionally limit and offset the returned entries client-side.",
-        "input_schema_sha256": "3ea1c0b85a2eb49366b2c4e6afd93341b65a5fa467586db0887780891dff1200"
+        "description": "Get the audit log. expand accepts one relation or a list: user. Optionally limit and offset the returned entries client-side.",
+        "input_schema_sha256": "e91618bc564324f5ab45ec482a93c9e0e62a856d71ae28c656e2a6031c27694c"
       },
       {
         "name": "npm_get_certificate",
-        "description": "Get a specific SSL certificate by ID. Optional expand values include owner.",
-        "input_schema_sha256": "6b74ede284e47d6cdfe7e6a8d9a1d7abf4634d277b364e1e7c130aadb8f8dab3"
+        "description": "Get a specific SSL certificate by ID. expand accepts one relation or a list: owner, proxy_hosts, redirection_hosts, dead_hosts, streams.",
+        "input_schema_sha256": "0d698041c6b6059e9b75d4bb4f4e3474b2fa48afa38cbde3582eba35c95b5681"
       },
       {
         "name": "npm_get_dead_host",
-        "description": "Get a specific 404/dead host by ID.",
-        "input_schema_sha256": "e4a5fd2c61f789f193a4eb3ce1fe29630dfbbf0a4c5ee5e8406ba44bb30a0db6"
+        "description": "Get a specific 404/dead host by ID. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "39291716c0460d3bdb9c8c590e872bdd42c8750344d3f5c2df4630806bd4b6bb"
       },
       {
         "name": "npm_get_hosts_report",
@@ -478,13 +478,13 @@
       },
       {
         "name": "npm_get_proxy_host",
-        "description": "Get a specific proxy host by ID.",
-        "input_schema_sha256": "3780048a9169261ff83af947772537cb45893ae44cf417f739b424a2eb7b9134"
+        "description": "Get a specific proxy host by ID. expand accepts one relation or a list: owner, access_list, certificate.",
+        "input_schema_sha256": "03908a31677033ad4e4d477e20bd5d649657c83812e212b417927cfebc724730"
       },
       {
         "name": "npm_get_redirection_host",
-        "description": "Get a specific redirection host by ID.",
-        "input_schema_sha256": "1acf2c38414d6bcbbfc2cb16d207b0e40f7f6e56772f0f0014260f1f82daf5d2"
+        "description": "Get a specific redirection host by ID. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "c95db79e1ed9e10ec080abd3ab507b715b1f37e54a8661075a3422f2c105a1cc"
       },
       {
         "name": "npm_get_setting",
@@ -493,28 +493,28 @@
       },
       {
         "name": "npm_get_stream",
-        "description": "Get a specific stream by ID.",
-        "input_schema_sha256": "2138a16313470161813169351c07232960d5abad987c8e8c84da900fcc57aa41"
+        "description": "Get a specific stream by ID. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "c2389e8338d66d018a3174792fd8139b26b9067459a7459bf656373225fde700"
       },
       {
         "name": "npm_get_user",
-        "description": "Get an NPM user by ID. Pass 'me' for the authenticated user.",
-        "input_schema_sha256": "9cb23f49b46256c4f8fd13d8d97048e85ae03ad7cca3876efdd45b6c9e19f4a5"
+        "description": "Get an NPM user by ID. Pass 'me' for the authenticated user. expand accepts one relation or a list: permissions.",
+        "input_schema_sha256": "9d36acf7e39da9ae23810fa281a3f118c85e3549458ec660051897b7e12375af"
       },
       {
         "name": "npm_list_access_lists",
-        "description": "List access lists. Optional expand values include owner, items, clients, or proxy_hosts.",
-        "input_schema_sha256": "ea335a10e87ce027fe32b3490893c6f2d94c96134e751720a8ba8b2e6b752fe4"
+        "description": "List access lists. expand accepts one relation or a list: owner, items, clients. Every row includes proxy_host_count.",
+        "input_schema_sha256": "3519f66a8f8be4381ac177e7382f9397f0f89f6340c6b72ad246c7b1c5c2a5fd"
       },
       {
         "name": "npm_list_certificates",
-        "description": "List SSL certificates. Optional expand values include owner.",
-        "input_schema_sha256": "5d1aa61d7cd4036cea827a8dcbbc19a0b1698e6456bb21b12ba55ac6d8bcee32"
+        "description": "List SSL certificates. expand accepts one relation or a list: owner, proxy_hosts, redirection_hosts, dead_hosts, streams.",
+        "input_schema_sha256": "49d2741d0f458539a8a8c0a80e0b79f6d8eee732fa51b9628ed7f031ee6c8403"
       },
       {
         "name": "npm_list_dead_hosts",
-        "description": "List all 404/dead hosts. Optional expand values include owner or certificate.",
-        "input_schema_sha256": "244a5543452c53399dd4adbe3ae1e36e627dd68102c67ea603a3cb40bf0be8cb"
+        "description": "List all 404/dead hosts. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "391b9cd0aa5cc36f4d191e5c60ca32c6e557cecb16aa07a0efb20ee41647b654"
       },
       {
         "name": "npm_list_dns_providers",
@@ -523,13 +523,13 @@
       },
       {
         "name": "npm_list_proxy_hosts",
-        "description": "List all proxy hosts. Optional expand values include owner, certificate, or access_list.",
-        "input_schema_sha256": "ea766f8c4f0eae28089a9275275d60796d0e29818aabeaf1838f2fd1ca71d546"
+        "description": "List all proxy hosts. expand accepts one relation or a list: owner, access_list, certificate.",
+        "input_schema_sha256": "40c6a0ae32094e56fd05127956fbc22e6a1eaad5fc5c7eafe27cb37234e3ee5c"
       },
       {
         "name": "npm_list_redirection_hosts",
-        "description": "List all redirection hosts. Optional expand values include owner or certificate.",
-        "input_schema_sha256": "fa93c7ab1d46d16f71ab6c4ec4d6eede1c46e2111cd02d302202239e36206a5a"
+        "description": "List all redirection hosts. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "836cc8ab898acede0140ebc796256f3220e39fb128603bca458b6c76796ba2f5"
       },
       {
         "name": "npm_list_settings",
@@ -538,13 +538,13 @@
       },
       {
         "name": "npm_list_streams",
-        "description": "List TCP/UDP streams. Optional expand values include owner.",
-        "input_schema_sha256": "5fc6c822849a8f35e7c7a9e6ace0ef5b6aa8f187de9cae00ad496a9e5992d72a"
+        "description": "List TCP/UDP streams. expand accepts one relation or a list: owner, certificate.",
+        "input_schema_sha256": "0409d05f38b8a2ad992c3b61d62f4c854eab1f3cec51d63947f217bf5b3e339a"
       },
       {
         "name": "npm_list_users",
-        "description": "List NPM users.",
-        "input_schema_sha256": "04ae65d21aa3120eb768383733649d5e83d92831ed52e955b218869f1eeef74a"
+        "description": "List NPM users. expand accepts one relation or a list: permissions.",
+        "input_schema_sha256": "119b6786a4bd2f9cf8842419e666325145570ffa14655257bf2ec7a34541ff7c"
       },
       {
         "name": "npm_renew_certificate",
