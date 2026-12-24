@@ -1,5 +1,4 @@
-# Tested against mcp 1.x (FastMCP). See README "Known issue" for the
-# mcp 2.0 migration (import mcp.server.mcpserver.MCPServer).
-mcp>=1.0
+# mcp SDK 2.0 is required for the streamable HTTP transport (stdio also works on 1.x).
+mcp>=2.0,<3
 httpx>=0.27
 python-dotenv>=1.0

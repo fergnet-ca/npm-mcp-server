@@ -1,0 +1,30 @@
+# Portainer stack example — HTTP transport variant.
+#
+# Set the ${...} values in Portainer's environment section (Stack -> Env),
+# or via an .env file next to this stack. Nothing secret is committed here.
+#
+# The container speaks plain HTTP; terminate TLS at your reverse proxy
+# (e.g. Cloudflare origin certs) and forward to this service's /mcp path.
+services:
+  npm-mcp:
+    image: ghcr.io/fergnet-ca/npm-mcp-server:2026.12.00
+    environment:
+      MCP_TRANSPORT: http
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8080"
+      # Minimum 32 characters; generate with: openssl rand -hex 32
+      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN}
+      NPM_API_BASE_URL: ${NPM_API_BASE_URL}
+      NPM_API_EMAIL: ${NPM_API_EMAIL}
+      NPM_API_PASSWORD: ${NPM_API_PASSWORD}
+      # Optional:
+      # NPM_API_VERIFY_SSL: "false"        # self-signed upstream certs
+      # NPM_READ_ONLY: "true"              # block write tools
+      # MCP_TOOLS_ALLOW: npm_list_proxy_hosts,npm_get_proxy_host
+      # MCP_TOOLS_DENY: npm_delete_proxy_host
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,os,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('MCP_PORT','8080'), timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

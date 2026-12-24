@@ -1,8 +1,33 @@
 #!/usr/bin/env python3
+"""Nginx Proxy Manager MCP server.
+
+One server, two transports (mcp SDK 2.0 required for HTTP mode):
+
+- ``MCP_TRANSPORT=stdio`` (default): stdio transport, for local MCP clients
+  (Hermes, Claude Desktop, ...). Credentials come from the process
+  environment or ``~/.hermes/.env``.
+- ``MCP_TRANSPORT=http``: streamable HTTP transport on ``MCP_HOST:MCP_PORT``
+  (default ``0.0.0.0:8080``) at path ``/mcp``. Requires ``API_ACCESS_TOKEN``
+  of at least 32 characters (generate with ``openssl rand -hex 32``).
+  Unauthenticated requests get a structured 401 JSON error; ``GET /health``
+  is open for container healthchecks. Meant to run behind a TLS-terminating
+  reverse proxy (the container itself speaks plain HTTP).
+
+Tool policy (any transport):
+- ``MCP_TOOLS_ALLOW`` / ``MCP_TOOLS_DENY``: comma-separated tool-name filters.
+- ``NPM_READ_ONLY=true``: write tools (create/update/delete/enable/disable/
+  renew) return a structured read-only error instead of calling NPM.
+
+Upstream TLS: ``NPM_API_VERIFY_SSL=false`` disables certificate verification
+for self-signed/local NPM instances (verification is on by default).
+"""
 from __future__ import annotations
 
 import atexit
+import json
 import os
+import secrets
+import sys
 import time
 from functools import wraps
 from pathlib import Path
@@ -13,21 +38,38 @@ import httpx
 from dotenv import load_dotenv
 try:  # mcp >= 2.0
     from mcp.server.mcpserver import MCPServer
-except ImportError:  # mcp 1.x
+    from mcp.server.transport_security import TransportSecuritySettings
+except ImportError:  # mcp 1.x (stdio only)
     from mcp.server.fastmcp import FastMCP as MCPServer
+    TransportSecuritySettings = None  # type: ignore[assignment]
 
 APP_NAME = "nginx-proxy-manager"
+APP_VERSION = "2026.12.00"
 ENV_PATH = Path.home() / ".hermes" / ".env"
 DEFAULT_TIMEOUT = 30.0
 TOKEN_TTL_SECONDS = 10 * 60
-
-mcp = MCPServer(
-    APP_NAME,
-    instructions=(
-        "A fuller Nginx Proxy Manager MCP server modeled on adamgell/nginx-proxy-manager-mcp, "
-        "but configured from ~/.hermes/.env. Uses NPM_API_BASE_URL, NPM_API_EMAIL, and NPM_API_PASSWORD."
-    ),
+MIN_API_KEY_LENGTH = 32
+WRITE_TOOL_PREFIXES = (
+    "npm_create_",
+    "npm_update_",
+    "npm_delete_",
+    "npm_enable_",
+    "npm_disable_",
+    "npm_renew_",
 )
+USER_ROLES = {"admin", "user"}
+SETTING_VALUES = {"congratulations", "404", "444", "redirect", "html"}
+
+_INSTRUCTIONS = (
+    "Nginx Proxy Manager MCP server. Configure NPM_API_BASE_URL, NPM_API_EMAIL "
+    "and NPM_API_PASSWORD in the environment (or ~/.hermes/.env). Transport is "
+    "chosen by MCP_TRANSPORT (stdio default, http = streamable HTTP with "
+    "API_ACCESS_TOKEN bearer auth). Bundled usage guidance ships in skills/."
+)
+try:
+    mcp = MCPServer(APP_NAME, version=APP_VERSION, instructions=_INSTRUCTIONS)
+except TypeError:  # mcp 1.x FastMCP has no version kwarg
+    mcp = MCPServer(APP_NAME, instructions=_INSTRUCTIONS)
 
 _TOKEN: str | None = None
 _TOKEN_EXPIRES_AT: float = 0.0
@@ -37,12 +79,16 @@ _CLIENT: httpx.Client | None = None
 _CONFIG_LOCK = Lock()
 _AUTH_LOCK = Lock()
 _CLIENT_LOCK = Lock()
+_READ_ONLY = False
 
 P = ParamSpec("P")
 R = TypeVar("R")
 ForwardScheme = Literal["http", "https"]
+ForwardSchemeAuto = Literal["auto", "http", "https"]
 CertificateProvider = Literal["letsencrypt", "other"]
 KeyType = Literal["rsa", "ecdsa"]
+CertificateRef = int | Literal["new"]
+SettingValue = Literal["congratulations", "404", "444", "redirect", "html"]
 
 
 def _tool_error(message: str, **extra: Any) -> dict[str, Any]:
@@ -58,6 +104,12 @@ def _tool_error(message: str, **extra: Any) -> dict[str, Any]:
 def _tool_guard(func: Callable[P, R]) -> Callable[P, Any]:
     @wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
+        if _READ_ONLY and func.__name__.startswith(WRITE_TOOL_PREFIXES):
+            return _tool_error(
+                f"Read-only mode (NPM_READ_ONLY=true): '{func.__name__}' is a write tool and was blocked.",
+                error_type="read_only",
+                tool=func.__name__,
+            )
         try:
             return func(*args, **kwargs)
         except ValueError as exc:
@@ -68,6 +120,21 @@ def _tool_guard(func: Callable[P, R]) -> Callable[P, Any]:
             return _tool_error("Unexpected server error.", error=str(exc), error_type=type(exc).__name__)
 
     return wrapper
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _csv_env(name: str) -> set[str] | None:
+    raw = os.getenv(name)
+    if raw is None:
+        return None
+    entries = {item.strip() for item in raw.split(",") if item.strip()}
+    return entries or None
 
 
 def _config() -> dict[str, str]:
@@ -100,7 +167,7 @@ def _needs_configuration(cfg: dict[str, str]) -> dict[str, Any]:
     return {
         "ok": False,
         "needs_configuration": True,
-        "message": "Nginx Proxy Manager MCP tool needs configuration. Add the missing values to ~/.hermes/.env and restart Hermes.",
+        "message": "Nginx Proxy Manager MCP tool needs configuration. Add the missing values to ~/.hermes/.env (or the container environment) and restart.",
         "missing": _missing_config(cfg),
         "example": {
             "NPM_API_BASE_URL": "https://npm.example.com",
@@ -147,11 +214,27 @@ def _validate_id(name: str, value: int | None) -> int | None:
     return value
 
 
-def _validate_port(value: int | None) -> int | None:
+def _validate_cert_ref(name: str, value: CertificateRef | None) -> CertificateRef | None:
+    if value is None:
+        return None
+    if value == "new":
+        return "new"
+    if isinstance(value, int) and value > 0:
+        return value
+    raise ValueError(f"{name} must be a positive integer or 'new'")
+
+
+def _validate_port(value: int | None, name: str = "port") -> int | None:
     if value is None:
         return None
     if not 1 <= value <= 65535:
-        raise ValueError("forward_port must be between 1 and 65535")
+        raise ValueError(f"{name} must be between 1 and 65535")
+    return value
+
+
+def _validate_http_code(value: int) -> int:
+    if not 300 <= value <= 308:
+        raise ValueError("forward_http_code must be between 300 and 308")
     return value
 
 
@@ -172,6 +255,15 @@ def _validate_api_path(path: str) -> str:
     if not cleaned.startswith("/"):
         cleaned = "/" + cleaned
     return cleaned
+
+
+def _validate_user_id(value: str) -> str:
+    cleaned = str(value).strip()
+    if cleaned == "me":
+        return cleaned
+    if cleaned.isdigit() and int(cleaned) > 0:
+        return cleaned
+    raise ValueError("user_id must be 'me' or a positive integer ID")
 
 
 def _build_certificate_payload(
@@ -276,6 +368,8 @@ def _build_access_list_payload(
         cleaned_name = name.strip()
         if not cleaned_name:
             raise ValueError("name must not be blank")
+    # NOTE: NPM only patches satisfy_any/pass_auth when name is present in the
+    # same request; sending them alone is silently ignored upstream.
     return _omit_none(
         {
             "name": cleaned_name,
@@ -293,7 +387,7 @@ def _build_proxy_host_payload(
     forward_host: str | None = None,
     forward_port: int | None = None,
     access_list_id: int | None = None,
-    certificate_id: int | None = None,
+    certificate_id: CertificateRef | None = None,
     ssl_forced: bool | None = None,
     caching_enabled: bool | None = None,
     block_exploits: bool | None = None,
@@ -301,6 +395,7 @@ def _build_proxy_host_payload(
     http2_support: bool | None = None,
     hsts_enabled: bool | None = None,
     hsts_subdomains: bool | None = None,
+    trust_forwarded_proto: bool | None = None,
     advanced_config: str | None = None,
     locations: list[dict[str, Any]] | None = None,
     include_default_advanced_config: bool = False,
@@ -316,9 +411,9 @@ def _build_proxy_host_payload(
                 "domain_names": _clean_domain_names(domain_names),
                 "forward_scheme": forward_scheme,
                 "forward_host": cleaned_forward_host,
-                "forward_port": _validate_port(forward_port),
+                "forward_port": _validate_port(forward_port, "forward_port"),
                 "access_list_id": _validate_id("access_list_id", access_list_id),
-                "certificate_id": _validate_id("certificate_id", certificate_id),
+                "certificate_id": _validate_cert_ref("certificate_id", certificate_id),
                 "ssl_forced": ssl_forced,
                 "caching_enabled": caching_enabled,
                 "block_exploits": block_exploits,
@@ -326,6 +421,7 @@ def _build_proxy_host_payload(
                 "http2_support": http2_support,
                 "hsts_enabled": hsts_enabled,
                 "hsts_subdomains": hsts_subdomains,
+                "trust_forwarded_proto": trust_forwarded_proto,
                 "advanced_config": advanced_config,
                 "locations": locations,
             }
@@ -336,9 +432,11 @@ def _build_proxy_host_payload(
 
 def _build_redirection_host_payload(
     domain_names: list[str] | None = None,
+    forward_scheme: ForwardSchemeAuto | None = None,
+    forward_http_code: int | None = None,
     forward_domain_name: str | None = None,
     preserve_path: bool | None = None,
-    certificate_id: int | None = None,
+    certificate_id: CertificateRef | None = None,
     ssl_forced: bool | None = None,
     hsts_enabled: bool | None = None,
     hsts_subdomains: bool | None = None,
@@ -356,9 +454,11 @@ def _build_redirection_host_payload(
         _omit_none(
             {
                 "domain_names": _clean_domain_names(domain_names),
+                "forward_scheme": forward_scheme,
+                "forward_http_code": _validate_http_code(forward_http_code) if forward_http_code is not None else None,
                 "forward_domain_name": cleaned_forward_domain_name,
                 "preserve_path": preserve_path,
-                "certificate_id": _validate_id("certificate_id", certificate_id),
+                "certificate_id": _validate_cert_ref("certificate_id", certificate_id),
                 "ssl_forced": ssl_forced,
                 "hsts_enabled": hsts_enabled,
                 "hsts_subdomains": hsts_subdomains,
@@ -397,6 +497,93 @@ def _build_dead_host_payload(
     )
 
 
+def _build_stream_payload(
+    incoming_port: int | None = None,
+    forwarding_host: str | None = None,
+    forwarding_port: int | None = None,
+    tcp_forwarding: bool | None = None,
+    udp_forwarding: bool | None = None,
+    certificate_id: int | None = None,
+    meta: str | None = None,
+    domain_names: list[str] | None = None,
+) -> dict[str, Any]:
+    cleaned_forwarding_host = None
+    if forwarding_host is not None:
+        cleaned_forwarding_host = forwarding_host.strip()
+        if not cleaned_forwarding_host:
+            raise ValueError("forwarding_host must not be blank")
+    return _omit_none(
+        {
+            "incoming_port": _validate_port(incoming_port, "incoming_port"),
+            "forwarding_host": cleaned_forwarding_host,
+            "forwarding_port": _validate_port(forwarding_port, "forwarding_port"),
+            "tcp_forwarding": tcp_forwarding,
+            "udp_forwarding": udp_forwarding,
+            "certificate_id": _validate_id("certificate_id", certificate_id),
+            "meta": meta,
+            "domain_names": _clean_domain_names(domain_names),
+        }
+    )
+
+
+def _build_user_payload(
+    name: str | None = None,
+    nickname: str | None = None,
+    email: str | None = None,
+    roles: list[str] | None = None,
+    is_disabled: bool | None = None,
+    auth_secret: str | None = None,
+    *,
+    require_core: bool = False,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    for label, value in (("name", name), ("nickname", nickname), ("email", email)):
+        if value is None:
+            if require_core:
+                raise ValueError(f"{label} is required")
+            continue
+        cleaned = str(value).strip()
+        if not cleaned:
+            raise ValueError(f"{label} must not be blank")
+        payload[label] = cleaned
+    if roles is not None:
+        cleaned_roles = [str(role).strip() for role in roles if str(role).strip()]
+        if not cleaned_roles:
+            raise ValueError("roles must not be empty when provided")
+        invalid = [role for role in cleaned_roles if role not in USER_ROLES]
+        if invalid:
+            raise ValueError(f"roles must be from {', '.join(sorted(USER_ROLES))}; invalid: {', '.join(invalid)}")
+        payload["roles"] = cleaned_roles
+    if is_disabled is not None:
+        payload["is_disabled"] = is_disabled
+    if auth_secret is not None:
+        payload["auth"] = {"type": "password", "secret": auth_secret}
+    return payload
+
+
+def _build_setting_payload(
+    value: SettingValue | None = None,
+    redirect_domain: str | None = None,
+    html: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    if value is not None:
+        if value not in SETTING_VALUES:
+            raise ValueError(f"value must be one of: {', '.join(sorted(SETTING_VALUES))}")
+        payload["value"] = value
+    meta: dict[str, Any] = {}
+    if redirect_domain is not None:
+        cleaned = redirect_domain.strip()
+        if not cleaned:
+            raise ValueError("redirect_domain must not be blank")
+        meta["redirect"] = cleaned
+    if html is not None:
+        meta["html"] = html
+    if meta:
+        payload["meta"] = meta
+    return payload
+
+
 def _api_url(cfg: dict[str, str], path: str) -> str:
     if not path.startswith("/"):
         path = "/" + path
@@ -407,7 +594,8 @@ def _get_client() -> httpx.Client:
     global _CLIENT
     with _CLIENT_LOCK:
         if _CLIENT is None:
-            _CLIENT = httpx.Client(timeout=DEFAULT_TIMEOUT)
+            verify = not (os.getenv("NPM_API_VERIFY_SSL", "").strip().lower() in {"0", "false", "no", "off"})
+            _CLIENT = httpx.Client(timeout=DEFAULT_TIMEOUT, verify=verify)
         return _CLIENT
 
 
@@ -629,7 +817,7 @@ def npm_get_proxy_host(id: int) -> dict[str, Any]:
     return _get("/nginx/proxy-hosts", id)
 
 
-@mcp.tool(description="Create a new proxy host with explicit proxy-host fields only.")
+@mcp.tool(description="Create a new proxy host with explicit proxy-host fields only. certificate_id accepts 'new' to have NPM issue a quick Let's Encrypt certificate inline.")
 @_tool_guard
 def npm_create_proxy_host(
     domain_names: list[str],
@@ -637,7 +825,7 @@ def npm_create_proxy_host(
     forward_host: str,
     forward_port: int,
     access_list_id: int | None = None,
-    certificate_id: int | None = None,
+    certificate_id: CertificateRef | None = None,
     ssl_forced: bool | None = None,
     caching_enabled: bool | None = None,
     block_exploits: bool | None = None,
@@ -645,6 +833,7 @@ def npm_create_proxy_host(
     http2_support: bool | None = None,
     hsts_enabled: bool | None = None,
     hsts_subdomains: bool | None = None,
+    trust_forwarded_proto: bool | None = None,
     advanced_config: str | None = None,
     locations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -662,6 +851,7 @@ def npm_create_proxy_host(
         http2_support=http2_support,
         hsts_enabled=hsts_enabled,
         hsts_subdomains=hsts_subdomains,
+        trust_forwarded_proto=trust_forwarded_proto,
         advanced_config=advanced_config,
         locations=locations,
         include_default_advanced_config=True,
@@ -669,7 +859,7 @@ def npm_create_proxy_host(
     return _request("POST", "/nginx/proxy-hosts", json_body=payload)
 
 
-@mcp.tool(description="Update an existing proxy host by ID with explicit proxy-host fields only.")
+@mcp.tool(description="Update an existing proxy host by ID with explicit proxy-host fields only. Unspecified fields are preserved (locations replaces the whole set).")
 @_tool_guard
 def npm_update_proxy_host(
     id: int,
@@ -678,7 +868,7 @@ def npm_update_proxy_host(
     forward_host: str | None = None,
     forward_port: int | None = None,
     access_list_id: int | None = None,
-    certificate_id: int | None = None,
+    certificate_id: CertificateRef | None = None,
     ssl_forced: bool | None = None,
     caching_enabled: bool | None = None,
     block_exploits: bool | None = None,
@@ -686,6 +876,7 @@ def npm_update_proxy_host(
     http2_support: bool | None = None,
     hsts_enabled: bool | None = None,
     hsts_subdomains: bool | None = None,
+    trust_forwarded_proto: bool | None = None,
     advanced_config: str | None = None,
     locations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -705,6 +896,7 @@ def npm_update_proxy_host(
             http2_support=http2_support,
             hsts_enabled=hsts_enabled,
             hsts_subdomains=hsts_subdomains,
+            trust_forwarded_proto=trust_forwarded_proto,
             advanced_config=advanced_config,
             locations=locations,
         ),
@@ -719,13 +911,13 @@ def npm_delete_proxy_host(id: int) -> dict[str, Any]:
     return _delete("/nginx/proxy-hosts", id)
 
 
-@mcp.tool(description="Enable a proxy host by ID.")
+@mcp.tool(description="Enable a proxy host by ID. Not idempotent: enabling an already-enabled host errors upstream.")
 @_tool_guard
 def npm_enable_proxy_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/proxy-hosts", id, "enable")
 
 
-@mcp.tool(description="Disable a proxy host by ID.")
+@mcp.tool(description="Disable a proxy host by ID. Not idempotent: disabling an already-disabled host errors upstream.")
 @_tool_guard
 def npm_disable_proxy_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/proxy-hosts", id, "disable")
@@ -735,6 +927,27 @@ def npm_disable_proxy_host(id: int) -> dict[str, Any]:
 @_tool_guard
 def npm_list_certificates(expand: Literal["owner"] | None = None) -> dict[str, Any]:
     return _list("/nginx/certificates", expand, allowed_expand={"owner"})
+
+
+@mcp.tool(description="Get a specific SSL certificate by ID. Optional expand values include owner.")
+@_tool_guard
+def npm_get_certificate(id: int, expand: Literal["owner"] | None = None) -> dict[str, Any]:
+    _validate_id("id", id)
+    params = {"expand": _validate_expand(expand, {"owner"})} if expand else None
+    return _request("GET", f"/nginx/certificates/{id}", params=params)
+
+
+@mcp.tool(description="List DNS providers available for Let's Encrypt DNS challenges, with their required credential fields.")
+@_tool_guard
+def npm_list_dns_providers() -> dict[str, Any]:
+    return _request("GET", "/nginx/certificates/dns-providers")
+
+
+@mcp.tool(description="Test HTTP (ACME) challenge reachability for the given domains. Read-only check; changes nothing.")
+@_tool_guard
+def npm_test_http_challenge(domains: list[str]) -> dict[str, Any]:
+    payload = {"domains": _clean_domain_names(domains, required=True)}
+    return _request("POST", "/nginx/certificates/test-http", json_body=payload)
 
 
 @mcp.tool(description="Create a new certificate with explicit certificate fields only.")
@@ -787,6 +1000,17 @@ def npm_list_access_lists(
     return _list("/nginx/access-lists", expand, allowed_expand={"owner", "items", "clients", "proxy_hosts"})
 
 
+@mcp.tool(description="Get a specific access list by ID. Optional expand values include owner, items, clients, or proxy_hosts.")
+@_tool_guard
+def npm_get_access_list(
+    id: int,
+    expand: Literal["owner", "items", "clients", "proxy_hosts"] | None = None,
+) -> dict[str, Any]:
+    _validate_id("id", id)
+    params = {"expand": _validate_expand(expand, {"owner", "items", "clients", "proxy_hosts"})} if expand else None
+    return _request("GET", f"/nginx/access-lists/{id}", params=params)
+
+
 @mcp.tool(description="Create a new access list with explicit access-list fields only.")
 @_tool_guard
 def npm_create_access_list(
@@ -806,7 +1030,7 @@ def npm_create_access_list(
     return _request("POST", "/nginx/access-lists", json_body=payload)
 
 
-@mcp.tool(description="Update an access list by ID with explicit access-list fields only.")
+@mcp.tool(description="Update an access list by ID with explicit access-list fields only. items/clients replace the whole set; satisfy_any/pass_auth only apply when name is present in the same request.")
 @_tool_guard
 def npm_update_access_list(
     id: int,
@@ -854,13 +1078,15 @@ def npm_get_redirection_host(id: int) -> dict[str, Any]:
     return _get("/nginx/redirection-hosts", id)
 
 
-@mcp.tool(description="Create a new redirection host with explicit redirection-host fields only.")
+@mcp.tool(description="Create a new redirection host. forward_scheme, forward_http_code and forward_domain_name are required by the NPM API.")
 @_tool_guard
 def npm_create_redirection_host(
     domain_names: list[str],
+    forward_scheme: ForwardSchemeAuto,
+    forward_http_code: int,
     forward_domain_name: str,
     preserve_path: bool | None = None,
-    certificate_id: int | None = None,
+    certificate_id: CertificateRef | None = None,
     ssl_forced: bool | None = None,
     hsts_enabled: bool | None = None,
     hsts_subdomains: bool | None = None,
@@ -870,6 +1096,8 @@ def npm_create_redirection_host(
 ) -> dict[str, Any]:
     payload = _build_redirection_host_payload(
         domain_names=_clean_domain_names(domain_names, required=True),
+        forward_scheme=forward_scheme,
+        forward_http_code=forward_http_code,
         forward_domain_name=forward_domain_name,
         preserve_path=preserve_path,
         certificate_id=certificate_id,
@@ -884,14 +1112,16 @@ def npm_create_redirection_host(
     return _request("POST", "/nginx/redirection-hosts", json_body=payload)
 
 
-@mcp.tool(description="Update an existing redirection host by ID with explicit redirection-host fields only.")
+@mcp.tool(description="Update an existing redirection host by ID with explicit fields only. Unspecified fields are preserved.")
 @_tool_guard
 def npm_update_redirection_host(
     id: int,
     domain_names: list[str] | None = None,
+    forward_scheme: ForwardSchemeAuto | None = None,
+    forward_http_code: int | None = None,
     forward_domain_name: str | None = None,
     preserve_path: bool | None = None,
-    certificate_id: int | None = None,
+    certificate_id: CertificateRef | None = None,
     ssl_forced: bool | None = None,
     hsts_enabled: bool | None = None,
     hsts_subdomains: bool | None = None,
@@ -903,6 +1133,8 @@ def npm_update_redirection_host(
     payload = _require_update_payload(
         _build_redirection_host_payload(
             domain_names=domain_names,
+            forward_scheme=forward_scheme,
+            forward_http_code=forward_http_code,
             forward_domain_name=forward_domain_name,
             preserve_path=preserve_path,
             certificate_id=certificate_id,
@@ -924,13 +1156,13 @@ def npm_delete_redirection_host(id: int) -> dict[str, Any]:
     return _delete("/nginx/redirection-hosts", id)
 
 
-@mcp.tool(description="Enable a redirection host by ID.")
+@mcp.tool(description="Enable a redirection host by ID. Not idempotent.")
 @_tool_guard
 def npm_enable_redirection_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/redirection-hosts", id, "enable")
 
 
-@mcp.tool(description="Disable a redirection host by ID.")
+@mcp.tool(description="Disable a redirection host by ID. Not idempotent.")
 @_tool_guard
 def npm_disable_redirection_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/redirection-hosts", id, "disable")
@@ -955,7 +1187,7 @@ def npm_create_dead_host(
     certificate_id: int | None = None,
     ssl_forced: bool | None = None,
     hsts_enabled: bool | None = None,
-    hsts_subdomains: bool | None = None,
+    hsts_subdomains: bool | None =None,
     http2_support: bool | None = None,
     advanced_config: str | None = None,
 ) -> dict[str, Any]:
@@ -972,7 +1204,7 @@ def npm_create_dead_host(
     return _request("POST", "/nginx/dead-hosts", json_body=payload)
 
 
-@mcp.tool(description="Update an existing 404/dead host by ID with explicit dead-host fields only.")
+@mcp.tool(description="Update an existing 404/dead host by ID with explicit dead-host fields only. Unspecified fields are preserved.")
 @_tool_guard
 def npm_update_dead_host(
     id: int,
@@ -1006,16 +1238,103 @@ def npm_delete_dead_host(id: int) -> dict[str, Any]:
     return _delete("/nginx/dead-hosts", id)
 
 
-@mcp.tool(description="Enable a 404/dead host by ID.")
+@mcp.tool(description="Enable a 404/dead host by ID. Not idempotent.")
 @_tool_guard
 def npm_enable_dead_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/dead-hosts", id, "enable")
 
 
-@mcp.tool(description="Disable a 404/dead host by ID.")
+@mcp.tool(description="Disable a 404/dead host by ID. Not idempotent.")
 @_tool_guard
 def npm_disable_dead_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/dead-hosts", id, "disable")
+
+
+@mcp.tool(description="List TCP/UDP streams. Optional expand values include owner.")
+@_tool_guard
+def npm_list_streams(expand: Literal["owner"] | None = None) -> dict[str, Any]:
+    return _list("/nginx/streams", expand, allowed_expand={"owner"})
+
+
+@mcp.tool(description="Get a specific stream by ID.")
+@_tool_guard
+def npm_get_stream(id: int) -> dict[str, Any]:
+    return _get("/nginx/streams", id)
+
+
+@mcp.tool(description="Create a TCP/UDP stream. incoming_port, forwarding_host and forwarding_port are required; tcp_forwarding defaults to true upstream.")
+@_tool_guard
+def npm_create_stream(
+    incoming_port: int,
+    forwarding_host: str,
+    forwarding_port: int,
+    tcp_forwarding: bool | None = None,
+    udp_forwarding: bool | None = None,
+    certificate_id: int | None = None,
+    meta: str | None = None,
+    domain_names: list[str] | None = None,
+) -> dict[str, Any]:
+    payload = _build_stream_payload(
+        incoming_port=incoming_port,
+        forwarding_host=forwarding_host,
+        forwarding_port=forwarding_port,
+        tcp_forwarding=tcp_forwarding,
+        udp_forwarding=udp_forwarding,
+        certificate_id=certificate_id,
+        meta=meta,
+        domain_names=domain_names,
+    )
+    if "incoming_port" not in payload or "forwarding_host" not in payload or "forwarding_port" not in payload:
+        raise ValueError("incoming_port, forwarding_host and forwarding_port are required")
+    return _request("POST", "/nginx/streams", json_body=payload)
+
+
+@mcp.tool(description="Update a stream by ID with explicit fields only. Unspecified fields are preserved.")
+@_tool_guard
+def npm_update_stream(
+    id: int,
+    incoming_port: int | None = None,
+    forwarding_host: str | None = None,
+    forwarding_port: int | None = None,
+    tcp_forwarding: bool | None = None,
+    udp_forwarding: bool | None = None,
+    certificate_id: int | None = None,
+    meta: str | None = None,
+    domain_names: list[str] | None = None,
+) -> dict[str, Any]:
+    _validate_id("id", id)
+    payload = _require_update_payload(
+        _build_stream_payload(
+            incoming_port=incoming_port,
+            forwarding_host=forwarding_host,
+            forwarding_port=forwarding_port,
+            tcp_forwarding=tcp_forwarding,
+            udp_forwarding=udp_forwarding,
+            certificate_id=certificate_id,
+            meta=meta,
+            domain_names=domain_names,
+        ),
+        "stream",
+    )
+    return _request("PUT", f"/nginx/streams/{id}", json_body=payload)
+
+
+@mcp.tool(description="Delete a stream by ID.")
+@_tool_guard
+def npm_delete_stream(id: int) -> dict[str, Any]:
+    return _delete("/nginx/streams", id)
+
+
+@mcp.tool(description="Enable a stream by ID. Not idempotent.")
+@_tool_guard
+def npm_enable_stream(id: int) -> dict[str, Any]:
+    return _toggle("/nginx/streams", id, "enable")
+
+
+@mcp.tool(description="Disable a stream by ID. Not idempotent.")
+@_tool_guard
+def npm_disable_stream(id: int) -> dict[str, Any]:
+    return _toggle("/nginx/streams", id, "disable")
 
 
 @mcp.tool(description="Get the audit log. Optionally limit and offset the returned entries client-side.")
@@ -1036,10 +1355,94 @@ def npm_get_audit_log(limit: int = 100, offset: int = 0) -> dict[str, Any]:
     return result
 
 
-@mcp.tool(description="List Nginx Proxy Manager users.")
+@mcp.tool(description="List NPM users.")
 @_tool_guard
 def npm_list_users() -> dict[str, Any]:
     return _request("GET", "/users")
+
+
+@mcp.tool(description="Get an NPM user by ID. Pass 'me' for the authenticated user.")
+@_tool_guard
+def npm_get_user(user_id: str = "me") -> dict[str, Any]:
+    return _request("GET", f"/users/{_validate_user_id(user_id)}")
+
+
+@mcp.tool(description="Create an NPM user. name, nickname and email are required; optionally roles, is_disabled, and an initial password via auth_secret (auth type 'password').")
+@_tool_guard
+def npm_create_user(
+    name: str,
+    nickname: str,
+    email: str,
+    roles: list[str] | None = None,
+    is_disabled: bool | None = None,
+    auth_secret: str | None = None,
+) -> dict[str, Any]:
+    payload = _build_user_payload(
+        name=name,
+        nickname=nickname,
+        email=email,
+        roles=roles,
+        is_disabled=is_disabled,
+        auth_secret=auth_secret,
+        require_core=True,
+    )
+    return _request("POST", "/users", json_body=payload)
+
+
+@mcp.tool(description="Update an NPM user by ID ('me' allowed) with explicit fields only. Unspecified fields are preserved.")
+@_tool_guard
+def npm_update_user(
+    user_id: str = "me",
+    name: str | None = None,
+    nickname: str | None = None,
+    email: str | None = None,
+    is_disabled: bool | None = None,
+) -> dict[str, Any]:
+    uid = _validate_user_id(user_id)
+    payload = _require_update_payload(
+        _build_user_payload(name=name, nickname=nickname, email=email, is_disabled=is_disabled),
+        "user",
+    )
+    return _request("PUT", f"/users/{uid}", json_body=payload)
+
+
+@mcp.tool(description="Delete an NPM user by ID. Pass 'me' for the authenticated user.")
+@_tool_guard
+def npm_delete_user(user_id: str) -> dict[str, Any]:
+    return _request("DELETE", f"/users/{_validate_user_id(user_id)}")
+
+
+@mcp.tool(description="List global NPM settings. Upstream exposes a single 'default-site' setting (requires NPM newer than 2.17.x).")
+@_tool_guard
+def npm_list_settings() -> dict[str, Any]:
+    return _request("GET", "/nginx/settings")
+
+
+@mcp.tool(description="Get one global NPM setting by ID, e.g. 'default-site'.")
+@_tool_guard
+def npm_get_setting(id: str = "default-site") -> dict[str, Any]:
+    cleaned = id.strip()
+    if not cleaned:
+        raise ValueError("id must not be blank")
+    return _request("GET", f"/nginx/settings/{cleaned}")
+
+
+@mcp.tool(description="Update a global setting (default 'default-site'). value: congratulations|404|444|redirect|html; redirect_domain for value=redirect; html for value=html. Unspecified fields are preserved.")
+@_tool_guard
+def npm_update_setting(
+    id: str = "default-site",
+    value: SettingValue | None = None,
+    redirect_domain: str | None = None,
+    html: str | None = None,
+) -> dict[str, Any]:
+    cleaned = id.strip()
+    if not cleaned:
+        raise ValueError("id must not be blank")
+    payload = _require_update_payload(
+        _build_setting_payload(value=value, redirect_domain=redirect_domain, html=html),
+        "setting",
+    )
+    return _request("PUT", f"/nginx/settings/{cleaned}", json_body=payload)
 
 
 @mcp.tool(description="Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.")
@@ -1048,5 +1451,128 @@ def npm_get(path: str) -> dict[str, Any]:
     return _request("GET", _validate_api_path(path))
 
 
+def _apply_tool_policy(allow: set[str] | None, deny: set[str] | None) -> None:
+    # mcp SDK 2.0 internal registry; stable across 2.x.
+    registry = mcp._tool_manager._tools
+    names = set(registry)
+    for label, entries in (("MCP_TOOLS_ALLOW", allow), ("MCP_TOOLS_DENY", deny)):
+        if entries:
+            unknown = entries - names
+            if unknown:
+                print(
+                    f"[{APP_NAME} mcp] warning: {label} names not registered as tools: {', '.join(sorted(unknown))}",
+                    file=sys.stderr,
+                )
+    removed: list[str] = []
+    for name in sorted(names):
+        if (allow is not None and name not in allow) or (deny is not None and name in deny):
+            del registry[name]
+            removed.append(name)
+    if removed:
+        shown = ", ".join(removed[:10]) + (" ..." if len(removed) > 10 else "")
+        print(f"[{APP_NAME} mcp] tool policy active: {len(removed)} tool(s) hidden ({shown})", file=sys.stderr)
+
+
+async def _send_json(send: Callable[[dict[str, Any]], Any], status: int, payload: dict[str, Any]) -> None:
+    body = json.dumps(payload).encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+                (b"cache-control", b"no-store"),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+class _BearerAuthAndHealthMiddleware:
+    """ASGI middleware: open GET /health, bearer-token gate for everything else."""
+
+    def __init__(self, app: Any, token: str) -> None:
+        self.app = app
+        self.token = token
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path == "/health":
+            await _send_json(
+                send,
+                200,
+                {"status": "ok", "service": APP_NAME, "version": APP_VERSION, "transport": "http"},
+            )
+            return
+        headers = dict(scope.get("headers") or [])
+        authorization = headers.get(b"authorization", b"").decode("latin-1")
+        scheme, _, rest = authorization.partition(" ")
+        authorized = scheme.strip().lower() == "bearer" and secrets.compare_digest(rest.strip(), self.token)
+        if not authorized:
+            await _send_json(
+                send,
+                401,
+                {
+                    "ok": False,
+                    "error_type": "unauthorized",
+                    "message": "Missing or invalid bearer token. Send 'Authorization: Bearer <API_ACCESS_TOKEN>' (minimum 32 characters; generate with: openssl rand -hex 32).",
+                },
+            )
+            return
+        await self.app(scope, receive, send)
+
+
+def _run_http(host: str, port: int, token: str) -> None:
+    import uvicorn
+
+    kwargs: dict[str, Any] = {"streamable_http_path": "/mcp", "host": host}
+    if TransportSecuritySettings is not None:
+        # The service is expected behind a TLS-terminating reverse proxy
+        # (Cloudflare origin certs); the bearer token is the real gate.
+        kwargs["transport_security"] = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    app = mcp.streamable_http_app(**kwargs)
+    wrapped = _BearerAuthAndHealthMiddleware(app, token)
+    print(
+        f"[{APP_NAME} mcp] streamable HTTP on http://{host}:{port}/mcp (bearer auth; GET /health open)",
+        file=sys.stderr,
+    )
+    uvicorn.run(wrapped, host=host, port=port, log_level="info")
+
+
+def _main() -> None:
+    global _READ_ONLY
+    load_dotenv(ENV_PATH, override=False)
+    _READ_ONLY = _env_flag("NPM_READ_ONLY")
+    _apply_tool_policy(_csv_env("MCP_TOOLS_ALLOW"), _csv_env("MCP_TOOLS_DENY"))
+    if _READ_ONLY:
+        print(f"[{APP_NAME} mcp] read-only mode: write tools blocked ({', '.join(WRITE_TOOL_PREFIXES)}*)", file=sys.stderr)
+
+    transport = (os.getenv("MCP_TRANSPORT") or "stdio").strip().lower()
+    if transport == "stdio":
+        mcp.run(transport="stdio")
+        return
+    if transport != "http":
+        sys.exit(f"Unknown MCP_TRANSPORT '{transport}' (expected 'stdio' or 'http').")
+
+    token = (os.getenv("API_ACCESS_TOKEN") or "").strip()
+    if len(token) < MIN_API_KEY_LENGTH:
+        sys.exit(
+            "MCP_TRANSPORT=http requires API_ACCESS_TOKEN of at least "
+            f"{MIN_API_KEY_LENGTH} characters. Generate one with: openssl rand -hex 32"
+        )
+    host = (os.getenv("MCP_HOST") or "0.0.0.0").strip() or "0.0.0.0"
+    try:
+        port = int((os.getenv("MCP_PORT") or "8080").strip())
+    except ValueError:
+        sys.exit("MCP_PORT must be an integer.")
+    if not 1 <= port <= 65535:
+        sys.exit("MCP_PORT must be between 1 and 65535.")
+    _run_http(host, port, token)
+
+
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    _main()

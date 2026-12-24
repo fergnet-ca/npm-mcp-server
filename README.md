@@ -1,61 +1,62 @@
 # npm-mcp-server
 
-Nginx Proxy Manager (NPM) control as an MCP stdio server. Exposes NPM's REST
-API as 35 strictly-typed read/write tools (proxy hosts, redirection hosts,
-dead hosts, client certificates, TLS options, users, audit log, raw API
-access) so an MCP client can manage the proxy without raw curl.
+Nginx Proxy Manager (NPM) control as an MCP server. Exposes NPM's REST API as
+53 strictly-typed read/write tools (proxy hosts, redirection hosts, dead hosts,
+TCP/UDP streams, certificates, access lists, users, global settings, audit log,
+raw API access) so an MCP client can manage the proxy without raw curl.
 
-Credentials are read from an env file at runtime (default
-`~/.hermes/.env`); nothing is hardcoded.
+One server, one image — the transport is chosen at runtime:
+
+- **stdio** (default): for local MCP clients (Hermes Agent, Claude Desktop, ...).
+- **streamable HTTP**: for container deployments behind a reverse proxy, with
+  bearer-token auth and an open `/health` endpoint.
+
+Credentials are read from the process environment or an env file at runtime
+(default `~/.hermes/.env`); nothing is hardcoded. Bundled agent guidance ships
+in [`skills/`](skills/README.md) and the full endpoint reference in
+[`docs/API-REFERENCE.md`](docs/API-REFERENCE.md); both are included in the
+Docker image.
 
 ## Env vars
 
-| Var | Meaning |
-|-----|---------|
-| `NPM_API_BASE_URL` | NPM base URL, e.g. `https://npm.example.com` |
-| `NPM_API_EMAIL` | NPM admin email |
-| `NPM_API_PASSWORD` | NPM admin password |
+| Var | Default | Meaning |
+|-----|---------|---------|
+| `NPM_API_BASE_URL` | — | NPM base URL without `/api`, e.g. `https://npm.example.com`. Prefer `https://`. |
+| `NPM_API_EMAIL` | — | NPM admin email. |
+| `NPM_API_PASSWORD` | — | NPM admin password. |
+| `NPM_API_VERIFY_SSL` | `true` | Set `false` to skip upstream TLS verification (self-signed / local NPM). |
+| `MCP_TRANSPORT` | `stdio` | `stdio` or `http`. |
+| `MCP_HOST` | `0.0.0.0` | HTTP-mode listen address. |
+| `MCP_PORT` | `8080` | HTTP-mode listen port. MCP endpoint is served at `/mcp`. |
+| `API_ACCESS_TOKEN` | — | **Required in HTTP mode**, minimum 32 characters. Bearer key for all `/mcp` requests. |
+| `MCP_TOOLS_ALLOW` | — | Comma-separated allowlist of tool names; all others are hidden. |
+| `MCP_TOOLS_DENY` | — | Comma-separated denylist of tool names; listed tools are hidden. |
+| `NPM_READ_ONLY` | `false` | `true` blocks write tools (`npm_create_*`, `npm_update_*`, `npm_delete_*`, `npm_enable_*`, `npm_disable_*`, `npm_renew_*`) with a structured error. |
 
-The server authenticates against `/api/tokens` and caches the token for
-10 minutes.
+The server authenticates against NPM's `/api/tokens` and caches the JWT for
+10 minutes, retrying once on expiry.
 
-## Install
+### Generating the bearer key
 
 ```bash
-pip install -r requirements.txt
+openssl rand -hex 32
 ```
 
-Requires Python 3.10+ and the `mcp` SDK. The server script also imports
-`httpx` and `python-dotenv` (covered by requirements.txt).
-
-## Known issue: mcp SDK 2.0
-
-`server.py` was written against **mcp SDK 1.x** and imports
-`from mcp.server.fastmcp import FastMCP`, which was **removed in mcp 2.0**
-(replaced by `MCPServer` in `mcp.server.mcpserver`). On a 2.0 install it
-fails with:
-
-```
-ModuleNotFoundError: No module named 'mcp.server.fastmcp'
-```
-
-Two fixes, pick one:
-- pin `mcp<2` (requirements.txt currently allows both; pin if you're on 1.x), or
-- apply the 2.0 migration: swap the import to
-  `from mcp.server.mcpserver import MCPServer` (constructor kwargs
-  `name`/`instructions` and the `@server.tool()` / `server.run()` surface are
-  compatible; a working migrated reference for the 2.0 API is
-  `clsferguson/reddit-mcp`).
+HTTP mode refuses to start when `API_ACCESS_TOKEN` is missing or shorter than
+32 characters. Unauthenticated requests get a structured `401` JSON error
+(`error_type: unauthorized`), never a crash. `GET /health` is unauthenticated
+and intended for container healthchecks.
 
 ## Run (stdio)
 
 ```bash
-python server.py
+pip install -r requirements.txt
+python server.py            # MCP_TRANSPORT=stdio by default
 ```
 
-## Example: Hermes Agent
+Requires Python 3.10+ and mcp SDK 2.x (`mcp.server.mcpserver.MCPServer`).
 
-`~/.hermes/config.yaml`:
+Example — Hermes Agent (`~/.hermes/config.yaml`):
 
 ```yaml
 mcp_servers:
@@ -65,7 +66,7 @@ mcp_servers:
       - /abs/path/to/npm-mcp-server/server.py
 ```
 
-## Example: Claude Desktop
+Example — Claude Desktop:
 
 ```json
 {
@@ -77,6 +78,71 @@ mcp_servers:
   }
 }
 ```
+
+## Docker
+
+```bash
+docker build -t npm-mcp-server .
+docker run --rm -i npm-mcp-server            # stdio variant
+```
+
+HTTP variant (what the Portainer stack uses):
+
+```bash
+docker run --rm -p 8080:8080 \
+  -e MCP_TRANSPORT=http \
+  -e API_ACCESS_TOKEN="$(openssl rand -hex 32)" \
+  -e NPM_API_BASE_URL=https://npm.example.com \
+  -e NPM_API_EMAIL=you@example.com \
+  -e NPM_API_PASSWORD=*** \
+  npm-mcp-server
+```
+
+### Portainer stack
+
+See [`docker-compose.yml`](docker-compose.yml) — paste it into a Portainer
+stack and set the `${...}` values in the stack's environment section. The
+image is `ghcr.io/fergnet-ca/npm-mcp-server:2026.12.00` (also `:latest`).
+
+**Behind a reverse proxy:** the container serves plain HTTP on `MCP_PORT`;
+terminate TLS at your proxy (e.g. Cloudflare origin certificates) and forward
+to the container's `/mcp` path. DNS-rebinding protection is disabled in the
+SDK layer because the public `Host` header belongs to the proxy; the bearer
+token is the actual gate. Point MCP clients at `https://<proxy-host>/mcp`.
+
+## Skills
+
+`skills/` contains per-domain usage guidance (proxy hosts, streams,
+certificates, access lists, users, settings, audit logs) plus an index in
+`skills/README.md`. It is bundled inside the image so connected agents get
+operational guidance; see the README for loading conventions.
+
+## Update semantics
+
+NPM `PUT` is a partial patch: unspecified fields are preserved. All update
+tools send only the fields you pass. Known exceptions (also in the skills):
+proxy-host `locations` replaces the whole set; access-list `items`/`clients`
+replace; access-list `satisfy_any`/`pass_auth` only apply when `name` is in
+the same request; `certificate_id: "new"` makes NPM issue an inline
+Let's Encrypt certificate.
+
+## Compatibility notes
+
+Verified against a live NPM 2.17.1 instance: streams, users, DNS providers,
+proxy/redirection/dead hosts, access lists, certificates and reports all
+work. The global-settings endpoints (`/nginx/settings`) and
+`trust_forwarded_proto` target newer upstream NPM versions; on 2.17.x the
+settings tools return a structured `404` until NPM is upgraded.
+
+## CI / release
+
+`.github/workflows/build.yml` (self-hosted `homelab` runner, manual
+`workflow_dispatch`) builds the image, smoke-tests it (health, bearer
+rejection, MCP initialize + tools/list), pushes `ghcr.io/fergnet-ca/npm-mcp-server:<tag>`
+and `:latest`, and cuts the GitHub release via `scripts/build-release.sh`.
+Design note: one image with the transport chosen at runtime was picked over
+separate stdio/http image variants; a variant-parameterized workflow is a
+trivial change if ever needed.
 
 ## License
 
