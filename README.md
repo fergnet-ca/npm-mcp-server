@@ -129,10 +129,11 @@ Let's Encrypt certificate.
 ## Compatibility notes
 
 Verified against a live NPM 2.17.1 instance: streams, users, DNS providers,
-proxy/redirection/dead hosts, access lists, certificates and reports all
-work. The global-settings endpoints (`/nginx/settings`) and
-`trust_forwarded_proto` target newer upstream NPM versions; on 2.17.x the
-settings tools return a structured `404` until NPM is upgraded.
+proxy/redirection/dead hosts, access lists, certificates, global settings
+(including `trust_forwarded_proto`) and reports all work. One upstream
+quirk worth knowing: NPM mounts the settings API at the top level
+(`/api/settings`), not under `/nginx` — the settings tools target that
+path.
 
 ## CI / release
 

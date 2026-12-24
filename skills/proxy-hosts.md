@@ -23,7 +23,7 @@ Required: `domain_names` (array), `forward_scheme` (`http`|`https`),
 Optional: `certificate_id`, `access_list_id` (0 = public), `ssl_forced`,
 `hsts_enabled`, `hsts_subdomains`, `http2_support`, `block_exploits`,
 `caching_enabled`, `allow_websocket_upgrade`, `trust_forwarded_proto`,
-`advanced_config`, `locations`, `enabled`.
+`advanced_config`, and `locations`.
 
 ## Safe update pattern
 

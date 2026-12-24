@@ -15,8 +15,9 @@ admin token. API details: `docs/API-REFERENCE.md` §8.
 
 Password changes, permissions, and 2FA are separate API operations
 (`PUT /users/{id}/auth`, `PUT /users/{id}/permissions`,
-`/users/{id}/2fa*`, `POST /users/{id}/login`) — reachable through the
-server's generic request tooling where dedicated tools do not yet exist.
+`/users/{id}/2fa*`, `POST /users/{id}/login`). The GET-side reads among
+them are reachable via `npm_get` — the server's only generic tool, and it
+is GET-only; the write operations have no dedicated tool yet.
 
 ## Required vs optional (create)
 

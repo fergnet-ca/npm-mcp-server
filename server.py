@@ -504,7 +504,7 @@ def _build_stream_payload(
     tcp_forwarding: bool | None = None,
     udp_forwarding: bool | None = None,
     certificate_id: int | None = None,
-    meta: str | None = None,
+    meta: dict[str, Any] | None = None,
     domain_names: list[str] | None = None,
 ) -> dict[str, Any]:
     cleaned_forwarding_host = None
@@ -659,10 +659,16 @@ def _authenticate(force: bool = False) -> dict[str, Any]:
             if not token:
                 _TOKEN = None
                 _TOKEN_EXPIRES_AT = 0.0
-                return _tool_error(
-                    "Authenticated to Nginx Proxy Manager but no token was returned.",
-                    auth_response_keys=sorted(data.keys()),
-                )
+                if data.get("requires_2fa"):
+                    message = (
+                        "Authenticated to Nginx Proxy Manager but the account has 2FA enabled; "
+                        "a token requires completing POST /tokens/2fa with a TOTP code, which "
+                        "this server cannot do automatically. Use an account without 2FA, or "
+                        "disable 2FA for it."
+                    )
+                else:
+                    message = "Authenticated to Nginx Proxy Manager but no token was returned."
+                return _tool_error(message, auth_response_keys=sorted(data.keys()))
             _TOKEN = str(token)
             _TOKEN_EXPIRES_AT = time.time() + TOKEN_TTL_SECONDS
             return {
@@ -1187,7 +1193,7 @@ def npm_create_dead_host(
     certificate_id: int | None = None,
     ssl_forced: bool | None = None,
     hsts_enabled: bool | None = None,
-    hsts_subdomains: bool | None =None,
+    hsts_subdomains: bool | None = None,
     http2_support: bool | None = None,
     advanced_config: str | None = None,
 ) -> dict[str, Any]:
@@ -1271,7 +1277,7 @@ def npm_create_stream(
     tcp_forwarding: bool | None = None,
     udp_forwarding: bool | None = None,
     certificate_id: int | None = None,
-    meta: str | None = None,
+    meta: dict[str, Any] | None = None,
     domain_names: list[str] | None = None,
 ) -> dict[str, Any]:
     payload = _build_stream_payload(
@@ -1299,7 +1305,7 @@ def npm_update_stream(
     tcp_forwarding: bool | None = None,
     udp_forwarding: bool | None = None,
     certificate_id: int | None = None,
-    meta: str | None = None,
+    meta: dict[str, Any] | None = None,
     domain_names: list[str] | None = None,
 ) -> dict[str, Any]:
     _validate_id("id", id)
@@ -1389,18 +1395,21 @@ def npm_create_user(
     return _request("POST", "/users", json_body=payload)
 
 
-@mcp.tool(description="Update an NPM user by ID ('me' allowed) with explicit fields only. Unspecified fields are preserved.")
+@mcp.tool(description="Update an NPM user by ID ('me' allowed) with explicit fields only: name, nickname, email, roles, is_disabled. Unspecified fields are preserved.")
 @_tool_guard
 def npm_update_user(
     user_id: str = "me",
     name: str | None = None,
     nickname: str | None = None,
     email: str | None = None,
+    roles: list[str] | None = None,
     is_disabled: bool | None = None,
 ) -> dict[str, Any]:
     uid = _validate_user_id(user_id)
     payload = _require_update_payload(
-        _build_user_payload(name=name, nickname=nickname, email=email, is_disabled=is_disabled),
+        _build_user_payload(
+            name=name, nickname=nickname, email=email, roles=roles, is_disabled=is_disabled
+        ),
         "user",
     )
     return _request("PUT", f"/users/{uid}", json_body=payload)
@@ -1412,10 +1421,10 @@ def npm_delete_user(user_id: str) -> dict[str, Any]:
     return _request("DELETE", f"/users/{_validate_user_id(user_id)}")
 
 
-@mcp.tool(description="List global NPM settings. Upstream exposes a single 'default-site' setting (requires NPM newer than 2.17.x).")
+@mcp.tool(description="List global NPM settings. NPM mounts settings at the top-level /api/settings (not under /nginx); upstream exposes a single 'default-site' setting.")
 @_tool_guard
 def npm_list_settings() -> dict[str, Any]:
-    return _request("GET", "/nginx/settings")
+    return _request("GET", "/settings")
 
 
 @mcp.tool(description="Get one global NPM setting by ID, e.g. 'default-site'.")
@@ -1424,7 +1433,7 @@ def npm_get_setting(id: str = "default-site") -> dict[str, Any]:
     cleaned = id.strip()
     if not cleaned:
         raise ValueError("id must not be blank")
-    return _request("GET", f"/nginx/settings/{cleaned}")
+    return _request("GET", f"/settings/{cleaned}")
 
 
 @mcp.tool(description="Update a global setting (default 'default-site'). value: congratulations|404|444|redirect|html; redirect_domain for value=redirect; html for value=html. Unspecified fields are preserved.")
@@ -1442,7 +1451,7 @@ def npm_update_setting(
         _build_setting_payload(value=value, redirect_domain=redirect_domain, html=html),
         "setting",
     )
-    return _request("PUT", f"/nginx/settings/{cleaned}", json_body=payload)
+    return _request("PUT", f"/settings/{cleaned}", json_body=payload)
 
 
 @mcp.tool(description="Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.")
