@@ -33,6 +33,7 @@ Docker image, and the skills are exposed to agents as MCP resources
 | `MCP_TOOLS_ALLOW` | — | Comma-separated allowlist of tool names; all others are hidden. |
 | `MCP_TOOLS_DENY` | — | Comma-separated denylist of tool names; listed tools are hidden. |
 | `NPM_READ_ONLY` | `false` | `true` blocks write tools (`npm_create_*`, `npm_update_*`, `npm_delete_*`, `npm_enable_*`, `npm_disable_*`, `npm_renew_*`) with a structured error. |
+| `MCP_META_TOOLS` | `false` | `true` exposes a collapsed two-tool surface (`npm_discover` + `npm_call`) instead of the 53 typed tools. See [Meta-tool mode](#meta-tool-mode). |
 
 The server authenticates against NPM's `/api/tokens` and caches the JWT for
 10 minutes, retrying once on expiry.
@@ -129,6 +130,35 @@ Resources are only registered when the `skills/` directory sits next to
 `server.py` — true for both the Docker image (`/app/skills`) and any git
 clone. If it is missing, the server starts normally and simply advertises no
 skill resources (a warning is printed to stderr).
+
+## Meta-tool mode
+
+Set `MCP_META_TOOLS=true` to replace the 53 typed tools with two meta-tools:
+
+- **`npm_discover(query)`** — searches tool names and descriptions and returns
+  the matching tools with their input schemas (compact JSON). An empty query
+  returns the full catalog. Works with no NPM credentials configured (it is a
+  pure schema lookup).
+- **`npm_call(tool, args)`** — runs a catalogued tool by name. Arguments are
+  validated against the tool's input schema (the SDK's own pydantic validation)
+  before dispatch, and the structured result is returned unchanged. Unknown
+  tool names return a structured error listing close matches.
+
+The `skill://` resources are exposed exactly as in typed mode — read the
+relevant skill before discovering/calling in that domain.
+
+**When to use it:** MCP clients that load every tool schema into the model
+context (Claude Desktop and similar). 53 schemas are a large fixed token cost;
+two meta-tool schemas plus on-demand discovery are not. Clients with their own
+deferral/loading mechanisms (e.g. Hermes Agent) don't need this mode — the
+typed surface is cheaper for them to use directly.
+
+`MCP_TOOLS_ALLOW` / `MCP_TOOLS_DENY` still apply, but in meta mode they filter
+the two meta-tool names (`npm_discover`, `npm_call`), not the catalogued tools.
+
+```bash
+MCP_META_TOOLS=true python server.py
+```
 
 ## Update semantics
 

@@ -17,6 +17,11 @@ Tool policy (any transport):
 - ``MCP_TOOLS_ALLOW`` / ``MCP_TOOLS_DENY``: comma-separated tool-name filters.
 - ``NPM_READ_ONLY=true``: write tools (create/update/delete/enable/disable/
   renew) return a structured read-only error instead of calling NPM.
+- ``MCP_META_TOOLS=true``: expose a collapsed two-tool surface
+  (``npm_discover`` + ``npm_call``) instead of the typed tools, for clients
+  that load every tool schema into context. Default false: typed tools as
+  usual (``MCP_TOOLS_ALLOW``/``MCP_TOOLS_DENY`` then filter the typed names;
+  in meta mode they filter the two meta-tool names).
 
 Upstream TLS: ``NPM_API_VERIFY_SSL=false`` disables certificate verification
 for self-signed/local NPM instances (verification is on by default).
@@ -24,6 +29,8 @@ for self-signed/local NPM instances (verification is on by default).
 from __future__ import annotations
 
 import atexit
+import difflib
+import inspect
 import json
 import os
 import secrets
@@ -36,12 +43,20 @@ from typing import Any, Callable, Literal, ParamSpec, TypeVar
 
 import httpx
 from dotenv import load_dotenv
+from pydantic import ValidationError
 try:  # mcp >= 2.0
     from mcp.server.mcpserver import MCPServer
     from mcp.server.transport_security import TransportSecuritySettings
 except ImportError:  # mcp 1.x (stdio only)
     from mcp.server.fastmcp import FastMCP as MCPServer
     TransportSecuritySettings = None  # type: ignore[assignment]
+try:  # SDK Tool objects: input-schema generation + argument validation (mcp >= 2.0)
+    from mcp.server.mcpserver.tools.base import Tool
+except ImportError:  # mcp 1.x
+    try:
+        from mcp.server.fastmcp.tools.base import Tool
+    except ImportError:
+        Tool = None  # type: ignore[assignment]
 
 APP_NAME = "nginx-proxy-manager"
 APP_VERSION = "2026.12.00"
@@ -60,6 +75,21 @@ WRITE_TOOL_PREFIXES = (
 USER_ROLES = {"admin", "user"}
 SETTING_VALUES = {"congratulations", "404", "444", "redirect", "html"}
 
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+# The tool surface is decided at import time (the @tool decorators register
+# eagerly), so MCP_META_TOOLS is read here. ~/.hermes/.env is loaded first so
+# the flag may live there; load_dotenv(override=False) never clobbers real
+# environment variables, and the later _config()/_main() loads stay idempotent.
+load_dotenv(ENV_PATH, override=False)
+_META_TOOLS = _env_flag("MCP_META_TOOLS")
+
 _INSTRUCTIONS = (
     "Nginx Proxy Manager MCP server. Configure NPM_API_BASE_URL, NPM_API_EMAIL "
     "and NPM_API_PASSWORD in the environment (or ~/.hermes/.env). Transport is "
@@ -68,6 +98,13 @@ _INSTRUCTIONS = (
     "resources: call resources/list, then read the relevant skill://<domain> "
     "resource (skill://index lists them all) before using tools in that domain."
 )
+if _META_TOOLS:
+    _INSTRUCTIONS += (
+        " Meta-tool mode is active (MCP_META_TOOLS=true): this server exposes "
+        "npm_discover(query) and npm_call(tool, args) instead of the typed "
+        "tools. Discover a tool's input schema with npm_discover, then run it "
+        "with npm_call."
+    )
 try:
     mcp = MCPServer(APP_NAME, version=APP_VERSION, instructions=_INSTRUCTIONS)
 except TypeError:  # mcp 1.x FastMCP has no version kwarg
@@ -162,31 +199,181 @@ def _tool_error(message: str, **extra: Any) -> dict[str, Any]:
 
 
 def _tool_guard(func: Callable[P, R]) -> Callable[P, Any]:
+    """Wrap a handler: read-only enforcement + structured error mapping.
+
+    Sync handlers get the original wrapper; async handlers (npm_call) get an
+    equivalent async wrapper. Error mapping order is unchanged: ValueError ->
+    validation_error, httpx.HTTPError -> HTTP error, anything else -> generic.
+    """
+
+    def _blocked(name: str) -> dict[str, Any]:
+        return _tool_error(
+            f"Read-only mode (NPM_READ_ONLY=true): '{name}' is a write tool and was blocked.",
+            error_type="read_only",
+            tool=name,
+        )
+
+    def _map_error(exc: BaseException) -> dict[str, Any]:
+        if isinstance(exc, ValueError):
+            return _tool_error(str(exc), error_type="validation_error")
+        if isinstance(exc, httpx.HTTPError):
+            return _tool_error("HTTP client error talking to Nginx Proxy Manager.", error=str(exc))
+        return _tool_error("Unexpected server error.", error=str(exc), error_type=type(exc).__name__)
+
+    if inspect.iscoroutinefunction(func):
+
+        @wraps(func)
+        async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
+            name = func.__name__
+            if _READ_ONLY and name.startswith(WRITE_TOOL_PREFIXES):
+                return _blocked(name)
+            try:
+                return await func(*args, **kwargs)
+            except Exception as exc:
+                return _map_error(exc)
+
+        return async_wrapper
+
     @wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
-        if _READ_ONLY and func.__name__.startswith(WRITE_TOOL_PREFIXES):
-            return _tool_error(
-                f"Read-only mode (NPM_READ_ONLY=true): '{func.__name__}' is a write tool and was blocked.",
-                error_type="read_only",
-                tool=func.__name__,
-            )
+        name = func.__name__
+        if _READ_ONLY and name.startswith(WRITE_TOOL_PREFIXES):
+            return _blocked(name)
         try:
             return func(*args, **kwargs)
-        except ValueError as exc:
-            return _tool_error(str(exc), error_type="validation_error")
-        except httpx.HTTPError as exc:
-            return _tool_error("HTTP client error talking to Nginx Proxy Manager.", error=str(exc))
         except Exception as exc:
-            return _tool_error("Unexpected server error.", error=str(exc), error_type=type(exc).__name__)
+            return _map_error(exc)
 
     return wrapper
 
 
-def _env_flag(name: str, default: bool = False) -> bool:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+# Meta-tool mode catalogue: every typed handler is also recorded here as an
+# SDK Tool object (name, description, generated input schema, pydantic argument
+# validation), so npm_discover/npm_call can expose and dispatch the full typed
+# surface without registering the typed tools themselves. Typed mode leaves
+# this dict empty — the @tool decorators then register straight onto the
+# server exactly as the old @mcp.tool decorators did.
+_TOOL_REGISTRY: dict[str, dict[str, Any]] = {}
+
+
+def tool(description: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Register an NPM handler, typed or meta.
+
+    Typed mode (default): identical to ``@mcp.tool(description=...)`` applied
+    to the guarded handler. Meta mode: catalogue the handler for
+    npm_discover/npm_call instead of exposing it on the server.
+    """
+
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        guarded = _tool_guard(func)
+        if not _META_TOOLS:
+            return mcp.tool(description=description)(guarded)
+        if Tool is None:
+            sys.exit("MCP_META_TOOLS=true requires the mcp SDK Tool class (mcp 1.x or 2.x).")
+        _TOOL_REGISTRY[func.__name__] = {
+            "tool": Tool.from_function(func, name=func.__name__, description=description),
+            "fn": guarded,
+        }
+        return guarded
+
+    return decorator
+
+
+def _register_meta_tools() -> None:
+    """Expose the collapsed two-tool meta surface (meta mode only)."""
+
+    @mcp.tool(
+        description=(
+            "Search the NPM tool catalog by keyword. Returns matching tool names, "
+            "descriptions and compact input schemas. Invoke a tool with "
+            "npm_call(tool=<name>, args=<arguments>). Works without any NPM "
+            "credentials configured (schema lookup only)."
+        )
+    )
+    @_tool_guard
+    def npm_discover(query: str) -> dict[str, Any]:
+        needle = (query or "").strip().lower()
+        matches: list[dict[str, Any]] = []
+        for name in sorted(_TOOL_REGISTRY):
+            entry = _TOOL_REGISTRY[name]
+            description = entry["tool"].description
+            if needle and needle not in name.lower() and needle not in description.lower():
+                continue
+            matches.append(
+                {
+                    "name": name,
+                    "description": description,
+                    "input_schema": entry["tool"].parameters,
+                }
+            )
+        return {
+            "ok": True,
+            "needs_configuration": False,
+            "count": len(matches),
+            "tools": matches,
+            "hint": "Invoke with npm_call(tool=<name>, args={...}) using the tool's input_schema fields.",
+        }
+
+    @mcp.tool(
+        description=(
+            "Run a registered NPM tool by name. Args are validated against the "
+            "tool's input schema (see npm_discover) before dispatch; unknown tool "
+            "names return close matches."
+        )
+    )
+    @_tool_guard
+    async def npm_call(tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        name = (tool or "").strip()
+        entry = _TOOL_REGISTRY.get(name)
+        if entry is None:
+            close = difflib.get_close_matches(name, sorted(_TOOL_REGISTRY), n=5, cutoff=0.2)
+            return _tool_error(
+                f"Unknown tool '{name}'.",
+                error_type="unknown_tool",
+                close_matches=close,
+                known_tool_count=len(_TOOL_REGISTRY),
+            )
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            return _tool_error(
+                "args must be a JSON object mapping the tool's parameter names to values.",
+                error_type="validation_error",
+                tool=name,
+            )
+        sdk_tool = entry["tool"]
+        try:
+            validated = sdk_tool.fn_metadata.validate_arguments(dict(args))
+        except ValidationError as exc:
+            issues = [
+                {
+                    "field": ".".join(str(part) for part in issue.get("loc", ())),
+                    "error": issue.get("msg"),
+                    "type": issue.get("type"),
+                }
+                for issue in exc.errors()
+            ]
+            return _tool_error(
+                f"Arguments failed validation for '{name}'.",
+                error_type="validation_error",
+                tool=name,
+                issues=issues,
+            )
+        fn = entry["fn"]
+        fn_metadata = sdk_tool.fn_metadata
+        if hasattr(fn_metadata, "call_fn"):  # mcp >= 2.1
+            return await fn_metadata.call_fn(fn, sdk_tool.is_async, validated, None)
+        if hasattr(fn_metadata, "call_fn_with_arg_validation"):  # mcp 2.0.x
+            return await fn_metadata.call_fn_with_arg_validation(
+                fn, sdk_tool.is_async, validated, None, pre_validated=validated
+            )
+        return fn(**validated)
+
+    print(
+        f"[{APP_NAME} mcp] meta-tool mode active: exposing npm_discover + npm_call "
+        f"only ({len(_TOOL_REGISTRY)} tools catalogued).",
+        file=sys.stderr,
+    )
 
 
 def _csv_env(name: str) -> set[str] | None:
@@ -836,7 +1023,7 @@ def _toggle(path: str, item_id: int, action: str) -> dict[str, Any]:
     return _request("POST", f"{path}/{_validate_id('id', item_id)}/{action}")
 
 
-@mcp.tool(description="Check whether the Nginx Proxy Manager MCP server is configured and can authenticate using ~/.hermes/.env.")
+@tool(description="Check whether the Nginx Proxy Manager MCP server is configured and can authenticate using ~/.hermes/.env.")
 @_tool_guard
 def npm_config_status() -> dict[str, Any]:
     cfg = _config()
@@ -855,7 +1042,7 @@ def npm_config_status() -> dict[str, Any]:
     }
 
 
-@mcp.tool(description="Check current authentication status for the configured Nginx Proxy Manager credentials.")
+@tool(description="Check current authentication status for the configured Nginx Proxy Manager credentials.")
 @_tool_guard
 def npm_auth_status() -> dict[str, Any]:
     cfg = _config()
@@ -871,19 +1058,19 @@ def npm_auth_status() -> dict[str, Any]:
     }
 
 
-@mcp.tool(description="List all proxy hosts. Optional expand values include owner, certificate, or access_list.")
+@tool(description="List all proxy hosts. Optional expand values include owner, certificate, or access_list.")
 @_tool_guard
 def npm_list_proxy_hosts(expand: Literal["owner", "certificate", "access_list"] | None = None) -> dict[str, Any]:
     return _list("/nginx/proxy-hosts", expand, allowed_expand={"owner", "certificate", "access_list"})
 
 
-@mcp.tool(description="Get a specific proxy host by ID.")
+@tool(description="Get a specific proxy host by ID.")
 @_tool_guard
 def npm_get_proxy_host(id: int) -> dict[str, Any]:
     return _get("/nginx/proxy-hosts", id)
 
 
-@mcp.tool(description="Create a new proxy host with explicit proxy-host fields only. certificate_id accepts 'new' to have NPM issue a quick Let's Encrypt certificate inline.")
+@tool(description="Create a new proxy host with explicit proxy-host fields only. certificate_id accepts 'new' to have NPM issue a quick Let's Encrypt certificate inline.")
 @_tool_guard
 def npm_create_proxy_host(
     domain_names: list[str],
@@ -925,7 +1112,7 @@ def npm_create_proxy_host(
     return _request("POST", "/nginx/proxy-hosts", json_body=payload)
 
 
-@mcp.tool(description="Update an existing proxy host by ID with explicit proxy-host fields only. Unspecified fields are preserved (locations replaces the whole set).")
+@tool(description="Update an existing proxy host by ID with explicit proxy-host fields only. Unspecified fields are preserved (locations replaces the whole set).")
 @_tool_guard
 def npm_update_proxy_host(
     id: int,
@@ -971,31 +1158,31 @@ def npm_update_proxy_host(
     return _request("PUT", f"/nginx/proxy-hosts/{id}", json_body=payload)
 
 
-@mcp.tool(description="Delete a proxy host by ID.")
+@tool(description="Delete a proxy host by ID.")
 @_tool_guard
 def npm_delete_proxy_host(id: int) -> dict[str, Any]:
     return _delete("/nginx/proxy-hosts", id)
 
 
-@mcp.tool(description="Enable a proxy host by ID. Not idempotent: enabling an already-enabled host errors upstream.")
+@tool(description="Enable a proxy host by ID. Not idempotent: enabling an already-enabled host errors upstream.")
 @_tool_guard
 def npm_enable_proxy_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/proxy-hosts", id, "enable")
 
 
-@mcp.tool(description="Disable a proxy host by ID. Not idempotent: disabling an already-disabled host errors upstream.")
+@tool(description="Disable a proxy host by ID. Not idempotent: disabling an already-disabled host errors upstream.")
 @_tool_guard
 def npm_disable_proxy_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/proxy-hosts", id, "disable")
 
 
-@mcp.tool(description="List SSL certificates. Optional expand values include owner.")
+@tool(description="List SSL certificates. Optional expand values include owner.")
 @_tool_guard
 def npm_list_certificates(expand: Literal["owner"] | None = None) -> dict[str, Any]:
     return _list("/nginx/certificates", expand, allowed_expand={"owner"})
 
 
-@mcp.tool(description="Get a specific SSL certificate by ID. Optional expand values include owner.")
+@tool(description="Get a specific SSL certificate by ID. Optional expand values include owner.")
 @_tool_guard
 def npm_get_certificate(id: int, expand: Literal["owner"] | None = None) -> dict[str, Any]:
     _validate_id("id", id)
@@ -1003,20 +1190,20 @@ def npm_get_certificate(id: int, expand: Literal["owner"] | None = None) -> dict
     return _request("GET", f"/nginx/certificates/{id}", params=params)
 
 
-@mcp.tool(description="List DNS providers available for Let's Encrypt DNS challenges, with their required credential fields.")
+@tool(description="List DNS providers available for Let's Encrypt DNS challenges, with their required credential fields.")
 @_tool_guard
 def npm_list_dns_providers() -> dict[str, Any]:
     return _request("GET", "/nginx/certificates/dns-providers")
 
 
-@mcp.tool(description="Test HTTP (ACME) challenge reachability for the given domains. Read-only check; changes nothing.")
+@tool(description="Test HTTP (ACME) challenge reachability for the given domains. Read-only check; changes nothing.")
 @_tool_guard
 def npm_test_http_challenge(domains: list[str]) -> dict[str, Any]:
     payload = {"domains": _clean_domain_names(domains, required=True)}
     return _request("POST", "/nginx/certificates/test-http", json_body=payload)
 
 
-@mcp.tool(description="Create a new certificate with explicit certificate fields only.")
+@tool(description="Create a new certificate with explicit certificate fields only.")
 @_tool_guard
 def npm_create_certificate(
     provider: CertificateProvider,
@@ -1045,20 +1232,20 @@ def npm_create_certificate(
     return _request("POST", "/nginx/certificates", json_body=payload)
 
 
-@mcp.tool(description="Renew a certificate by ID.")
+@tool(description="Renew a certificate by ID.")
 @_tool_guard
 def npm_renew_certificate(id: int) -> dict[str, Any]:
     _validate_id("id", id)
     return _request("POST", f"/nginx/certificates/{id}/renew")
 
 
-@mcp.tool(description="Delete a certificate by ID.")
+@tool(description="Delete a certificate by ID.")
 @_tool_guard
 def npm_delete_certificate(id: int) -> dict[str, Any]:
     return _delete("/nginx/certificates", id)
 
 
-@mcp.tool(description="List access lists. Optional expand values include owner, items, clients, or proxy_hosts.")
+@tool(description="List access lists. Optional expand values include owner, items, clients, or proxy_hosts.")
 @_tool_guard
 def npm_list_access_lists(
     expand: Literal["owner", "items", "clients", "proxy_hosts"] | None = None,
@@ -1066,7 +1253,7 @@ def npm_list_access_lists(
     return _list("/nginx/access-lists", expand, allowed_expand={"owner", "items", "clients", "proxy_hosts"})
 
 
-@mcp.tool(description="Get a specific access list by ID. Optional expand values include owner, items, clients, or proxy_hosts.")
+@tool(description="Get a specific access list by ID. Optional expand values include owner, items, clients, or proxy_hosts.")
 @_tool_guard
 def npm_get_access_list(
     id: int,
@@ -1077,7 +1264,7 @@ def npm_get_access_list(
     return _request("GET", f"/nginx/access-lists/{id}", params=params)
 
 
-@mcp.tool(description="Create a new access list with explicit access-list fields only.")
+@tool(description="Create a new access list with explicit access-list fields only.")
 @_tool_guard
 def npm_create_access_list(
     name: str,
@@ -1096,7 +1283,7 @@ def npm_create_access_list(
     return _request("POST", "/nginx/access-lists", json_body=payload)
 
 
-@mcp.tool(description="Update an access list by ID with explicit access-list fields only. items/clients replace the whole set; satisfy_any/pass_auth only apply when name is present in the same request.")
+@tool(description="Update an access list by ID with explicit access-list fields only. items/clients replace the whole set; satisfy_any/pass_auth only apply when name is present in the same request.")
 @_tool_guard
 def npm_update_access_list(
     id: int,
@@ -1120,31 +1307,31 @@ def npm_update_access_list(
     return _request("PUT", f"/nginx/access-lists/{id}", json_body=payload)
 
 
-@mcp.tool(description="Delete an access list by ID.")
+@tool(description="Delete an access list by ID.")
 @_tool_guard
 def npm_delete_access_list(id: int) -> dict[str, Any]:
     return _delete("/nginx/access-lists", id)
 
 
-@mcp.tool(description="Get the hosts statistics report.")
+@tool(description="Get the hosts statistics report.")
 @_tool_guard
 def npm_get_hosts_report() -> dict[str, Any]:
     return _request("GET", "/reports/hosts")
 
 
-@mcp.tool(description="List all redirection hosts. Optional expand values include owner or certificate.")
+@tool(description="List all redirection hosts. Optional expand values include owner or certificate.")
 @_tool_guard
 def npm_list_redirection_hosts(expand: Literal["owner", "certificate"] | None = None) -> dict[str, Any]:
     return _list("/nginx/redirection-hosts", expand, allowed_expand={"owner", "certificate"})
 
 
-@mcp.tool(description="Get a specific redirection host by ID.")
+@tool(description="Get a specific redirection host by ID.")
 @_tool_guard
 def npm_get_redirection_host(id: int) -> dict[str, Any]:
     return _get("/nginx/redirection-hosts", id)
 
 
-@mcp.tool(description="Create a new redirection host. forward_scheme, forward_http_code and forward_domain_name are required by the NPM API.")
+@tool(description="Create a new redirection host. forward_scheme, forward_http_code and forward_domain_name are required by the NPM API.")
 @_tool_guard
 def npm_create_redirection_host(
     domain_names: list[str],
@@ -1178,7 +1365,7 @@ def npm_create_redirection_host(
     return _request("POST", "/nginx/redirection-hosts", json_body=payload)
 
 
-@mcp.tool(description="Update an existing redirection host by ID with explicit fields only. Unspecified fields are preserved.")
+@tool(description="Update an existing redirection host by ID with explicit fields only. Unspecified fields are preserved.")
 @_tool_guard
 def npm_update_redirection_host(
     id: int,
@@ -1216,37 +1403,37 @@ def npm_update_redirection_host(
     return _request("PUT", f"/nginx/redirection-hosts/{id}", json_body=payload)
 
 
-@mcp.tool(description="Delete a redirection host by ID.")
+@tool(description="Delete a redirection host by ID.")
 @_tool_guard
 def npm_delete_redirection_host(id: int) -> dict[str, Any]:
     return _delete("/nginx/redirection-hosts", id)
 
 
-@mcp.tool(description="Enable a redirection host by ID. Not idempotent.")
+@tool(description="Enable a redirection host by ID. Not idempotent.")
 @_tool_guard
 def npm_enable_redirection_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/redirection-hosts", id, "enable")
 
 
-@mcp.tool(description="Disable a redirection host by ID. Not idempotent.")
+@tool(description="Disable a redirection host by ID. Not idempotent.")
 @_tool_guard
 def npm_disable_redirection_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/redirection-hosts", id, "disable")
 
 
-@mcp.tool(description="List all 404/dead hosts. Optional expand values include owner or certificate.")
+@tool(description="List all 404/dead hosts. Optional expand values include owner or certificate.")
 @_tool_guard
 def npm_list_dead_hosts(expand: Literal["owner", "certificate"] | None = None) -> dict[str, Any]:
     return _list("/nginx/dead-hosts", expand, allowed_expand={"owner", "certificate"})
 
 
-@mcp.tool(description="Get a specific 404/dead host by ID.")
+@tool(description="Get a specific 404/dead host by ID.")
 @_tool_guard
 def npm_get_dead_host(id: int) -> dict[str, Any]:
     return _get("/nginx/dead-hosts", id)
 
 
-@mcp.tool(description="Create a new 404/dead host with explicit dead-host fields only.")
+@tool(description="Create a new 404/dead host with explicit dead-host fields only.")
 @_tool_guard
 def npm_create_dead_host(
     domain_names: list[str],
@@ -1270,7 +1457,7 @@ def npm_create_dead_host(
     return _request("POST", "/nginx/dead-hosts", json_body=payload)
 
 
-@mcp.tool(description="Update an existing 404/dead host by ID with explicit dead-host fields only. Unspecified fields are preserved.")
+@tool(description="Update an existing 404/dead host by ID with explicit dead-host fields only. Unspecified fields are preserved.")
 @_tool_guard
 def npm_update_dead_host(
     id: int,
@@ -1298,37 +1485,37 @@ def npm_update_dead_host(
     return _request("PUT", f"/nginx/dead-hosts/{id}", json_body=payload)
 
 
-@mcp.tool(description="Delete a 404/dead host by ID.")
+@tool(description="Delete a 404/dead host by ID.")
 @_tool_guard
 def npm_delete_dead_host(id: int) -> dict[str, Any]:
     return _delete("/nginx/dead-hosts", id)
 
 
-@mcp.tool(description="Enable a 404/dead host by ID. Not idempotent.")
+@tool(description="Enable a 404/dead host by ID. Not idempotent.")
 @_tool_guard
 def npm_enable_dead_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/dead-hosts", id, "enable")
 
 
-@mcp.tool(description="Disable a 404/dead host by ID. Not idempotent.")
+@tool(description="Disable a 404/dead host by ID. Not idempotent.")
 @_tool_guard
 def npm_disable_dead_host(id: int) -> dict[str, Any]:
     return _toggle("/nginx/dead-hosts", id, "disable")
 
 
-@mcp.tool(description="List TCP/UDP streams. Optional expand values include owner.")
+@tool(description="List TCP/UDP streams. Optional expand values include owner.")
 @_tool_guard
 def npm_list_streams(expand: Literal["owner"] | None = None) -> dict[str, Any]:
     return _list("/nginx/streams", expand, allowed_expand={"owner"})
 
 
-@mcp.tool(description="Get a specific stream by ID.")
+@tool(description="Get a specific stream by ID.")
 @_tool_guard
 def npm_get_stream(id: int) -> dict[str, Any]:
     return _get("/nginx/streams", id)
 
 
-@mcp.tool(description="Create a TCP/UDP stream. incoming_port, forwarding_host and forwarding_port are required; tcp_forwarding defaults to true upstream.")
+@tool(description="Create a TCP/UDP stream. incoming_port, forwarding_host and forwarding_port are required; tcp_forwarding defaults to true upstream.")
 @_tool_guard
 def npm_create_stream(
     incoming_port: int,
@@ -1355,7 +1542,7 @@ def npm_create_stream(
     return _request("POST", "/nginx/streams", json_body=payload)
 
 
-@mcp.tool(description="Update a stream by ID with explicit fields only. Unspecified fields are preserved.")
+@tool(description="Update a stream by ID with explicit fields only. Unspecified fields are preserved.")
 @_tool_guard
 def npm_update_stream(
     id: int,
@@ -1385,25 +1572,25 @@ def npm_update_stream(
     return _request("PUT", f"/nginx/streams/{id}", json_body=payload)
 
 
-@mcp.tool(description="Delete a stream by ID.")
+@tool(description="Delete a stream by ID.")
 @_tool_guard
 def npm_delete_stream(id: int) -> dict[str, Any]:
     return _delete("/nginx/streams", id)
 
 
-@mcp.tool(description="Enable a stream by ID. Not idempotent.")
+@tool(description="Enable a stream by ID. Not idempotent.")
 @_tool_guard
 def npm_enable_stream(id: int) -> dict[str, Any]:
     return _toggle("/nginx/streams", id, "enable")
 
 
-@mcp.tool(description="Disable a stream by ID. Not idempotent.")
+@tool(description="Disable a stream by ID. Not idempotent.")
 @_tool_guard
 def npm_disable_stream(id: int) -> dict[str, Any]:
     return _toggle("/nginx/streams", id, "disable")
 
 
-@mcp.tool(description="Get the audit log. Optionally limit and offset the returned entries client-side.")
+@tool(description="Get the audit log. Optionally limit and offset the returned entries client-side.")
 @_tool_guard
 def npm_get_audit_log(limit: int = 100, offset: int = 0) -> dict[str, Any]:
     if limit < 0:
@@ -1421,19 +1608,19 @@ def npm_get_audit_log(limit: int = 100, offset: int = 0) -> dict[str, Any]:
     return result
 
 
-@mcp.tool(description="List NPM users.")
+@tool(description="List NPM users.")
 @_tool_guard
 def npm_list_users() -> dict[str, Any]:
     return _request("GET", "/users")
 
 
-@mcp.tool(description="Get an NPM user by ID. Pass 'me' for the authenticated user.")
+@tool(description="Get an NPM user by ID. Pass 'me' for the authenticated user.")
 @_tool_guard
 def npm_get_user(user_id: str = "me") -> dict[str, Any]:
     return _request("GET", f"/users/{_validate_user_id(user_id)}")
 
 
-@mcp.tool(description="Create an NPM user. name, nickname and email are required; optionally roles, is_disabled, and an initial password via auth_secret (auth type 'password').")
+@tool(description="Create an NPM user. name, nickname and email are required; optionally roles, is_disabled, and an initial password via auth_secret (auth type 'password').")
 @_tool_guard
 def npm_create_user(
     name: str,
@@ -1455,7 +1642,7 @@ def npm_create_user(
     return _request("POST", "/users", json_body=payload)
 
 
-@mcp.tool(description="Update an NPM user by ID ('me' allowed) with explicit fields only: name, nickname, email, roles, is_disabled. Unspecified fields are preserved.")
+@tool(description="Update an NPM user by ID ('me' allowed) with explicit fields only: name, nickname, email, roles, is_disabled. Unspecified fields are preserved.")
 @_tool_guard
 def npm_update_user(
     user_id: str = "me",
@@ -1475,19 +1662,19 @@ def npm_update_user(
     return _request("PUT", f"/users/{uid}", json_body=payload)
 
 
-@mcp.tool(description="Delete an NPM user by ID. Pass 'me' for the authenticated user.")
+@tool(description="Delete an NPM user by ID. Pass 'me' for the authenticated user.")
 @_tool_guard
 def npm_delete_user(user_id: str) -> dict[str, Any]:
     return _request("DELETE", f"/users/{_validate_user_id(user_id)}")
 
 
-@mcp.tool(description="List global NPM settings. NPM mounts settings at the top-level /api/settings (not under /nginx); upstream exposes a single 'default-site' setting.")
+@tool(description="List global NPM settings. NPM mounts settings at the top-level /api/settings (not under /nginx); upstream exposes a single 'default-site' setting.")
 @_tool_guard
 def npm_list_settings() -> dict[str, Any]:
     return _request("GET", "/settings")
 
 
-@mcp.tool(description="Get one global NPM setting by ID, e.g. 'default-site'.")
+@tool(description="Get one global NPM setting by ID, e.g. 'default-site'.")
 @_tool_guard
 def npm_get_setting(id: str = "default-site") -> dict[str, Any]:
     cleaned = id.strip()
@@ -1496,7 +1683,7 @@ def npm_get_setting(id: str = "default-site") -> dict[str, Any]:
     return _request("GET", f"/settings/{cleaned}")
 
 
-@mcp.tool(description="Update a global setting (default 'default-site'). value: congratulations|404|444|redirect|html; redirect_domain for value=redirect; html for value=html. Unspecified fields are preserved.")
+@tool(description="Update a global setting (default 'default-site'). value: congratulations|404|444|redirect|html; redirect_domain for value=redirect; html for value=html. Unspecified fields are preserved.")
 @_tool_guard
 def npm_update_setting(
     id: str = "default-site",
@@ -1514,10 +1701,14 @@ def npm_update_setting(
     return _request("PUT", f"/settings/{cleaned}", json_body=payload)
 
 
-@mcp.tool(description="Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.")
+@tool(description="Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.")
 @_tool_guard
 def npm_get(path: str) -> dict[str, Any]:
     return _request("GET", _validate_api_path(path))
+
+
+if _META_TOOLS:
+    _register_meta_tools()
 
 
 def _apply_tool_policy(allow: set[str] | None, deny: set[str] | None) -> None:
