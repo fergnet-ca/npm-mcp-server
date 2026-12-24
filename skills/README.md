@@ -1,9 +1,11 @@
 # Bundled agent skills
 
 Usage guidance for agents connected to this Nginx Proxy Manager MCP server.
-These files ship inside the Docker image (copy the `skills/` directory into
-the image and expose it to agents, e.g. as MCP resources or a skill-loading
-tool) so a connected agent can read the right guidance before calling tools.
+These files ship inside the Docker image and are exposed to agents as MCP
+resources: call `resources/list` to enumerate them, read `skill://index`
+(this file) for the table below, then read the `skill://<domain>` resource
+(e.g. `skill://proxy-hosts`) for the guidance relevant to the tools you are
+about to call.
 
 Read `docs/API-REFERENCE.md` for the underlying REST API: payload schemas,
 required fields, update semantics, and the full gotcha list. The skills below

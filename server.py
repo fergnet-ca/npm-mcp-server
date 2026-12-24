@@ -64,12 +64,72 @@ _INSTRUCTIONS = (
     "Nginx Proxy Manager MCP server. Configure NPM_API_BASE_URL, NPM_API_EMAIL "
     "and NPM_API_PASSWORD in the environment (or ~/.hermes/.env). Transport is "
     "chosen by MCP_TRANSPORT (stdio default, http = streamable HTTP with "
-    "API_ACCESS_TOKEN bearer auth). Bundled usage guidance ships in skills/."
+    "API_ACCESS_TOKEN bearer auth). Bundled usage guidance ships as MCP "
+    "resources: call resources/list, then read the relevant skill://<domain> "
+    "resource (skill://index lists them all) before using tools in that domain."
 )
 try:
     mcp = MCPServer(APP_NAME, version=APP_VERSION, instructions=_INSTRUCTIONS)
 except TypeError:  # mcp 1.x FastMCP has no version kwarg
     mcp = MCPServer(APP_NAME, instructions=_INSTRUCTIONS)
+
+# Bundled skills are exposed as MCP resources (skill://<name>) so agents can
+# discover and load domain guidance via resources/list + resources/read. The
+# skills/ directory ships next to server.py in the Docker image (/app/skills)
+# and in any git clone; if it is missing the server still runs and simply
+# registers no resources.
+SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+
+
+def _skill_description(path: Path) -> str:
+    """Derive a resource description from the skill file's first heading."""
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                return stripped.lstrip("#").strip()
+            if stripped:
+                return stripped[:200]
+    except OSError:
+        pass
+    return path.stem.replace("-", " ")
+
+
+def _make_skill_reader(path: Path) -> Callable[[], str]:
+    """Zero-parameter read handler for a static skill resource."""
+
+    def _read() -> str:
+        return path.read_text(encoding="utf-8")
+
+    return _read
+
+
+def _register_skill_resources() -> int:
+    """Register every skills/*.md file as an MCP resource. Returns the count."""
+    if not SKILLS_DIR.is_dir():
+        print(
+            f"[{APP_NAME} mcp] warning: skills directory not found at {SKILLS_DIR}; "
+            "no skill resources registered.",
+            file=sys.stderr,
+        )
+        return 0
+    count = 0
+    for path in sorted(SKILLS_DIR.glob("*.md")):
+        if path.name == "README.md":
+            uri, name = "skill://index", "index"
+        else:
+            uri, name = f"skill://{path.stem}", path.stem
+        mcp.resource(
+            uri,
+            name=name,
+            description=_skill_description(path),
+            mime_type="text/markdown",
+        )(_make_skill_reader(path))
+        count += 1
+    return count
+
+
+_SKILL_RESOURCE_COUNT = _register_skill_resources()
 
 _TOKEN: str | None = None
 _TOKEN_EXPIRES_AT: float = 0.0

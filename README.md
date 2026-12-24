@@ -15,7 +15,8 @@ Credentials are read from the process environment or an env file at runtime
 (default `~/.hermes/.env`); nothing is hardcoded. Bundled agent guidance ships
 in [`skills/`](skills/README.md) and the full endpoint reference in
 [`docs/API-REFERENCE.md`](docs/API-REFERENCE.md); both are included in the
-Docker image.
+Docker image, and the skills are exposed to agents as MCP resources
+(`skill://<name>` — see [Skills](#skills) below).
 
 ## Env vars
 
@@ -114,8 +115,20 @@ token is the actual gate. Point MCP clients at `https://<proxy-host>/mcp`.
 
 `skills/` contains per-domain usage guidance (proxy hosts, streams,
 certificates, access lists, users, settings, audit logs) plus an index in
-`skills/README.md`. It is bundled inside the image so connected agents get
-operational guidance; see the README for loading conventions.
+`skills/README.md`. It is bundled inside the image and **exposed as MCP
+resources** so connected agents can load the right guidance before calling
+tools:
+
+- Call `resources/list` to enumerate every skill resource.
+- Read `skill://index` for the index, then the resource for the domain you
+  are about to work in (e.g. `skill://proxy-hosts`, `skill://certificates`).
+- Each resource is readable Markdown (`text/markdown`) drawn from the
+  corresponding `skills/*.md` file.
+
+Resources are only registered when the `skills/` directory sits next to
+`server.py` — true for both the Docker image (`/app/skills`) and any git
+clone. If it is missing, the server starts normally and simply advertises no
+skill resources (a warning is printed to stderr).
 
 ## Update semantics
 
