@@ -30,9 +30,10 @@ Docker image, and the skills are exposed to agents as MCP resources
 | `MCP_HOST` | `0.0.0.0` | HTTP-mode listen address. |
 | `MCP_PORT` | `8080` | HTTP-mode listen port. MCP endpoint is served at `/mcp`. |
 | `API_ACCESS_TOKEN` | — | **Required in HTTP mode**, minimum 32 characters. Bearer key for all `/mcp` requests. |
-| `MCP_TOOLS_ALLOW` | — | Comma-separated allowlist of tool names; all others are hidden. |
-| `MCP_TOOLS_DENY` | — | Comma-separated denylist of tool names; listed tools are hidden. |
-| `NPM_READ_ONLY` | `false` | `true` blocks write tools (`npm_create_*`, `npm_update_*`, `npm_delete_*`, `npm_enable_*`, `npm_disable_*`, `npm_renew_*`) with a structured error. |
+| `MCP_TOOLS_ALLOW` | — | Comma-separated allowlist of tool names or fnmatch globs (`*`); all others are hidden. |
+| `MCP_TOOLS_DENY` | — | Comma-separated denylist of tool names or fnmatch globs (`*`); matching tools are hidden. Deny wins over allow. |
+| `MCP_TOOLS_POLICY_STRICT` | `true` | `false` downgrades malformed/unmatched policy patterns from a startup failure to a warning (compatibility option). |
+| `NPM_READ_ONLY` | `false` | `true` hides write tools (per the `readOnlyHint` annotation catalogue) from `tools/list` and `npm_discover`, and blocks them at dispatch with a structured error. |
 | `MCP_META_TOOLS` | `false` | `true` exposes a collapsed two-tool surface (`npm_discover` + `npm_call`) instead of the 53 typed tools. See [Meta-tool mode](#meta-tool-mode). |
 
 The server authenticates against NPM's `/api/tokens` and caches the JWT for
@@ -48,6 +49,57 @@ HTTP mode refuses to start when `API_ACCESS_TOKEN` is missing or shorter than
 32 characters. Unauthenticated requests get a structured `401` JSON error
 (`error_type: unauthorized`), never a crash. `GET /health` is unauthenticated
 and intended for container healthchecks.
+
+### Tool policy
+
+`MCP_TOOLS_ALLOW` / `MCP_TOOLS_DENY` select tools by **case-sensitive fnmatch
+globs** — plain names keep working exactly as before, and `*` (also `?` and
+`[seq]`) selects groups. The policy is evaluated against the canonical tool
+catalogue at startup, *before* anything is advertised, and the same effective
+policy applies in typed mode, `npm_discover` and `npm_call` (in meta mode a
+policy-excluded tool is hidden from discovery and `npm_call` rejects it with a
+structured `tool_not_allowed` error). Deny always wins over allow.
+
+**Filtering order** (documented, deterministic):
+
+1. Startup validation of policy patterns (below).
+2. `NPM_READ_ONLY=true` hides write tools — classification comes from the
+   `readOnlyHint` entry in the annotation catalogue (`server.py`), snapshotted
+   at import; hidden writes are absent from `tools/list` and `npm_discover`
+   and blocked at dispatch. The flag unset/`false` changes nothing.
+3. `MCP_TOOLS_ALLOW` / `MCP_TOOLS_DENY` glob filtering.
+
+A hidden tool is never discoverable or callable in any mode; `npm_call` on a
+write that is both read-only-hidden and policy-denied reports `read_only`
+(step 2 precedes step 3).
+
+**Validation:** patterns that are malformed (unclosed `[` character class) or
+match no catalogued tool fail startup with a clear error — a typo in a deny
+rule can never fail open silently. Set `MCP_TOOLS_POLICY_STRICT=false` for the
+explicit compatibility option: problems downgrade to stderr warnings (the
+allow list still applies, so an unmatched allow hides everything — never
+weakens a deny).
+
+**Meta-tools:** `npm_discover`/`npm_call` stay registered under an allow list
+of catalogued names; only a deny (exact or glob) excludes them. Denying both
+(`MCP_TOOLS_DENY=npm_*`) leaves an intentionally empty surface.
+
+Examples:
+
+```bash
+# Read-only group: advertise only list tools (meta names stay for dispatch).
+MCP_TOOLS_ALLOW="npm_list_*" python server.py
+
+# Deny deletes (and nothing else): everything except npm_delete_* is served.
+MCP_TOOLS_DENY="npm_delete_*" python server.py
+
+# Limit proxy-host management to its read/create tools:
+MCP_TOOLS_ALLOW="npm_list_proxy_hosts,npm_get_proxy_host,npm_create_proxy_host" python server.py
+MCP_TOOLS_ALLOW="npm_*proxy_host*" python server.py   # same idea as a glob
+
+# Read-only deployment: writes hidden from discovery AND blocked at dispatch.
+NPM_READ_ONLY=true python server.py
+```
 
 ## Run (stdio)
 
@@ -153,11 +205,13 @@ two meta-tool schemas plus on-demand discovery are not. Clients with their own
 deferral/loading mechanisms (e.g. Hermes Agent) don't need this mode — the
 typed surface is cheaper for them to use directly.
 
-`MCP_TOOLS_ALLOW` / `MCP_TOOLS_DENY` apply to the full catalog in meta mode:
-policy-excluded tools are hidden from `npm_discover` results and rejected by
-`npm_call` with a structured `tool_not_allowed` error. An allow list of
-catalogued tool names keeps the two meta-tools registered (they are only
-excluded when named explicitly in `MCP_TOOLS_DENY`).
+`MCP_TOOLS_ALLOW` / `MCP_TOOLS_DENY` apply to the full catalog in meta mode
+(globs included — see [Tool policy](#tool-policy)): policy-excluded tools are
+hidden from `npm_discover` results and rejected by `npm_call` with a structured
+`tool_not_allowed` error. An allow list of catalogued tool names keeps the two
+meta-tools registered (they are only excluded by a deny, exact or glob).
+`NPM_READ_ONLY=true` likewise hides write tools from `npm_discover` and blocks
+them in `npm_call` dispatch.
 
 ```bash
 MCP_META_TOOLS=true python server.py
@@ -198,13 +252,15 @@ Classification is audited against the upstream NPM backend and a live
   because runtime dispatch can execute any catalogued tool. **`npm_discover`**
   is read-only with `openWorldHint: false` (pure local catalogue lookup).
 
-**Annotations are hints, not authorization.** They advise clients about what a
-tool *may* do; they never gate anything. Enforcement stays where it was:
-`NPM_READ_ONLY` blocks write tools by name prefix, and
-`MCP_TOOLS_ALLOW`/`MCP_TOOLS_DENY` filter the registered catalogue — a client
-that ignores hints cannot bypass either policy, and a mis-set hint cannot
-weaken it. Regression tests assert the hints cannot drift from the actual
-policy classification.
+**Annotations drive the read-only policy, nothing else.** `readOnlyHint` is
+the single source of truth for the write classification: `NPM_READ_ONLY=true`
+hides/blocks exactly the tools whose catalogue entry says `readOnlyHint:
+false` (snapshotted at import, so a runtime edit cannot re-enable a blocked
+write). `MCP_TOOLS_ALLOW`/`MCP_TOOLS_DENY` filter by name/glob pattern and
+never consult hints — a client that ignores hints cannot bypass either policy,
+and a mis-set hint cannot weaken the pattern policy. Regression tests assert
+the hints cannot drift from the naming-convention classification
+(`WRITE_TOOL_PREFIXES`) and that hidden/denied tools stay uncallable.
 
 ## Expand relations
 

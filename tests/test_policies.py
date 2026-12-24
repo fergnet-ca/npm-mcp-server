@@ -147,8 +147,13 @@ def test_meta_allow_list_keeps_meta_tools_registered(meta_client, fake_npm):
     server._close_client()
 
 
-def test_unknown_policy_names_warn_but_do_not_fail(meta_client, fake_npm, capsys):
-    server = load_server(MCP_META_TOOLS="true", MCP_TOOLS_DENY="npm_not_a_tool")
+def test_unknown_policy_names_warn_in_compat_mode(meta_client, fake_npm, capsys):
+    """Issue #4: unmatched patterns fail startup by default; the explicit
+    compatibility option (MCP_TOOLS_POLICY_STRICT=false) downgrades them to
+    warnings and keeps serving the full surface."""
+    server = load_server(
+        MCP_META_TOOLS="true", MCP_TOOLS_DENY="npm_not_a_tool", MCP_TOOLS_POLICY_STRICT="false"
+    )
     server._CLIENT = httpx.Client(transport=fake_npm.transport())
     boot(server)
     captured = capsys.readouterr()
@@ -156,12 +161,17 @@ def test_unknown_policy_names_warn_but_do_not_fail(meta_client, fake_npm, capsys
     assert len(server.mcp._tool_manager._tools) == 2
     server._close_client()
 
+
 def test_removed_tool_cannot_be_reenabled_by_policy(fake_npm):
     """A removed tool (npm_get, t_0f454251) must stay uncallable even when an
     ALLOW list names it and regardless of read-only mode — removal is
-    structural, not policy-driven. Strict once the removal lands."""
+    structural, not policy-driven. Strict once the removal lands. Compat mode
+    is pinned because after removal the named pattern is unmatched (issue #4
+    validation would otherwise fail startup)."""
     if "npm_get" not in golden_tool_names():
-        server = load_server(MCP_META_TOOLS="true", MCP_TOOLS_ALLOW="npm_get")
+        server = load_server(
+            MCP_META_TOOLS="true", MCP_TOOLS_ALLOW="npm_get", MCP_TOOLS_POLICY_STRICT="false"
+        )
         server._CLIENT = httpx.Client(transport=fake_npm.transport())
         boot(server)
         res = call_registered(server, "npm_call", tool="npm_get", args={"path": "/users"})

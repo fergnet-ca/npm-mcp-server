@@ -15,8 +15,14 @@ One server, two transports (mcp SDK 2.0 required for HTTP mode):
 
 Tool policy (any transport):
 - ``MCP_TOOLS_ALLOW`` / ``MCP_TOOLS_DENY``: comma-separated tool-name filters.
-- ``NPM_READ_ONLY=true``: write tools (create/update/delete/enable/disable/
-  renew) return a structured read-only error instead of calling NPM.
+  Entries are case-sensitive fnmatch globs (``*`` matches any run of
+  characters); plain names keep working unchanged. Deny wins over allow.
+  Malformed or unmatched patterns fail startup by default; set
+  ``MCP_TOOLS_POLICY_STRICT=false`` to downgrade them to warnings.
+- ``NPM_READ_ONLY=true``: write tools (classified by the TOOL_ANNOTATIONS
+  ``readOnlyHint`` catalogue) are hidden from ``tools/list`` AND from
+  ``npm_discover``, and blocked at dispatch with a structured read-only
+  error. Read-only filtering applies BEFORE allow/deny filtering.
 - ``MCP_META_TOOLS=true``: expose a collapsed two-tool surface
   (``npm_discover`` + ``npm_call``) instead of the typed tools, for clients
   that load every tool schema into context. Default false: typed tools as
@@ -24,8 +30,9 @@ Tool policy (any transport):
   in both modes; in meta mode the catalogued names are policy-eligible too:
   excluded tools are hidden from ``npm_discover`` and rejected by
   ``npm_call`` with a ``tool_not_allowed`` error. The two meta-tool names
-  stay registered under an allow list of catalogued names (only an explicit
-  deny excludes them).
+  stay registered under an allow list of catalogued names; only a deny
+  (exact or glob, e.g. ``npm_*``) excludes them — denying both leaves an
+  intentionally empty surface.
 
 Upstream TLS: ``NPM_API_VERIFY_SSL=false`` disables certificate verification
 for self-signed/local NPM instances (verification is on by default).
@@ -34,6 +41,7 @@ from __future__ import annotations
 
 import atexit
 import difflib
+import fnmatch
 import inspect
 import json
 import os
@@ -70,6 +78,9 @@ ENV_PATH = Path.home() / ".hermes" / ".env"
 DEFAULT_TIMEOUT = 30.0
 TOKEN_TTL_SECONDS = 10 * 60
 MIN_API_KEY_LENGTH = 32
+# Naming-convention cross-check for the TOOL_ANNOTATIONS read/write
+# classification (asserted in the test suite); enforcement itself consults the
+# catalogue snapshot (_WRITE_TOOLS), never these prefixes (issue #5).
 WRITE_TOOL_PREFIXES = (
     "npm_create_",
     "npm_update_",
@@ -83,8 +94,9 @@ WRITE_TOOL_PREFIXES = (
 # BOTH typed registration (the @tool decorator passes it to mcp.tool /
 # Tool.from_function) and meta mode (npm_discover returns it per tool).
 #
-# Hints are advisory only: enforcement stays prefix/policy-based
-# (NPM_READ_ONLY blocking, MCP_TOOLS_ALLOW/DENY) and never consults them.
+# Hints: readOnlyHint drives NPM_READ_ONLY hiding/blocking (issue #5) through
+# the import-time snapshot below; the remaining hints are advisory only, and
+# MCP_TOOLS_ALLOW/DENY filter by name/glob pattern — never by hints.
 #
 # Classification rationale (audited against upstream backend source and a
 # live NPM 2.17.1 instance):
@@ -328,7 +340,7 @@ def _tool_guard(func: Callable[P, R]) -> Callable[P, Any]:
         @wraps(func)
         async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
             name = func.__name__
-            if _READ_ONLY and name.startswith(WRITE_TOOL_PREFIXES):
+            if _READ_ONLY and _is_write_tool(name):
                 return _blocked(name)
             try:
                 return await func(*args, **kwargs)
@@ -340,7 +352,7 @@ def _tool_guard(func: Callable[P, R]) -> Callable[P, Any]:
     @wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
         name = func.__name__
-        if _READ_ONLY and name.startswith(WRITE_TOOL_PREFIXES):
+        if _READ_ONLY and _is_write_tool(name):
             return _blocked(name)
         try:
             return func(*args, **kwargs)
@@ -366,6 +378,29 @@ _POLICY_EXCLUDED: set[str] = set()
 # The two meta-tool names: they stay registered under an allow list of
 # catalogued names; only an explicit deny can exclude them.
 _META_TOOL_NAMES = ("npm_discover", "npm_call")
+
+# Issue #5: the centralized read/write classification. Single source of truth
+# is the issue #1 TOOL_ANNOTATIONS catalogue (readOnlyHint), snapshotted at
+# import time so a runtime catalogue edit cannot re-enable a blocked write.
+# The meta-tools are dispatch surfaces, not writes: npm_discover is a pure
+# catalogue lookup and npm_call stays callable in read-only mode because its
+# guarded dispatch blocks write tools itself.
+_WRITE_TOOLS = frozenset(
+    name
+    for name, hints in TOOL_ANNOTATIONS.items()
+    if hints["readOnlyHint"] is False and name not in _META_TOOL_NAMES
+)
+
+# Names hidden by read-only filtering (a subset of _WRITE_TOOLS, filled by
+# _apply_tool_policy when NPM_READ_ONLY=true). Hidden from tools/list and
+# npm_discover; npm_call reports read_only before tool_not_allowed, matching
+# the documented filter order (read-only BEFORE allow/deny).
+_READ_ONLY_HIDDEN: set[str] = set()
+
+
+def _is_write_tool(name: str) -> bool:
+    """Central read/write classification (issue #5): TOOL_ANNOTATIONS snapshot."""
+    return name in _WRITE_TOOLS
 
 
 def _tool_annotations(name: str) -> ToolAnnotations:
@@ -425,7 +460,7 @@ def _register_meta_tools() -> None:
         needle = (query or "").strip().lower()
         matches: list[dict[str, Any]] = []
         for name in sorted(_TOOL_REGISTRY):
-            if name in _POLICY_EXCLUDED:
+            if name in _POLICY_EXCLUDED or name in _READ_ONLY_HIDDEN:
                 continue
             entry = _TOOL_REGISTRY[name]
             description = entry["tool"].description
@@ -471,6 +506,14 @@ def _register_meta_tools() -> None:
                 error_type="unknown_tool",
                 close_matches=close,
                 known_tool_count=len(_TOOL_REGISTRY),
+            )
+        if name in _READ_ONLY_HIDDEN:
+            # Issue #5 filter order: read-only hiding precedes allow/deny, so
+            # a write tool reports read_only even when the policy also excludes it.
+            return _tool_error(
+                f"Read-only mode (NPM_READ_ONLY=true): '{name}' is a write tool and was blocked.",
+                error_type="read_only",
+                tool=name,
             )
         if name in _POLICY_EXCLUDED:
             return _tool_error(
@@ -1958,41 +2001,111 @@ if _META_TOOLS:
     _register_meta_tools()
 
 
+def _pattern_matches(name: str, patterns: set[str]) -> bool:
+    """Case-sensitive fnmatch glob match (issue #4).
+
+    Plain names contain no glob metacharacters, so exact-match behaviour of
+    existing configurations is unchanged; ``*`` (and ``?``/``[seq]``) extend
+    selection to groups.
+    """
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
 def _policy_excludes(name: str, allow: set[str] | None, deny: set[str] | None) -> bool:
-    if deny is not None and name in deny:
+    # Deny wins over allow — exactly or by glob (issue #4).
+    if deny is not None and _pattern_matches(name, deny):
         return True
-    if allow is not None and name not in allow and name not in _META_TOOL_NAMES:
+    if allow is not None and not _pattern_matches(name, allow) and name not in _META_TOOL_NAMES:
         return True
     return False
+
+
+def _malformed_patterns(patterns: set[str]) -> list[str]:
+    """Patterns with an unclosed ``[`` character class (issue #4 validation)."""
+    malformed = []
+    for pattern in sorted(patterns):
+        for index, char in enumerate(pattern):
+            if char == "[" and "]" not in pattern[index + 1:]:
+                malformed.append(pattern)
+                break
+    return malformed
+
+
+def _validate_policy(label: str, patterns: set[str] | None, known: set[str]) -> list[str]:
+    """Issue #4 startup validation: malformed + unmatched policy patterns.
+
+    A pattern is unmatched when it matches no name in the canonical catalogue
+    (registered tools plus, in meta mode, the catalogued tool names) — a typo
+    in a deny rule would otherwise fail open silently.
+    """
+    if not patterns:
+        return []
+    problems = [
+        f"{label} pattern '{pattern}' is malformed (unclosed '[' character class)"
+        for pattern in _malformed_patterns(patterns)
+    ]
+    problems += [
+        f"{label} pattern '{pattern}' matches no catalogued tool"
+        for pattern in sorted(patterns)
+        if not any(fnmatch.fnmatchcase(name, pattern) for name in known)
+    ]
+    return problems
 
 
 def _apply_tool_policy(allow: set[str] | None, deny: set[str] | None) -> None:
     # mcp SDK 2.0 internal registry; stable across 2.x.
     registry = mcp._tool_manager._tools
     names = set(registry)
-    # Meta mode: catalogued names are policy-eligible too, so the
-    # "not registered" warning must consider them as known names.
+    # Meta mode: catalogued names are policy-eligible too, so validation and
+    # filtering consider them as known names. The policy is evaluated against
+    # the canonical catalogue BEFORE any tool is advertised (issue #4).
     known = names | set(_TOOL_REGISTRY)
-    for label, entries in (("MCP_TOOLS_ALLOW", allow), ("MCP_TOOLS_DENY", deny)):
-        if entries:
-            unknown = entries - known
-            if unknown:
-                print(
-                    f"[{APP_NAME} mcp] warning: {label} names not registered as tools: {', '.join(sorted(unknown))}",
-                    file=sys.stderr,
-                )
-    removed: list[str] = []
+    problems = _validate_policy("MCP_TOOLS_ALLOW", allow, known) + _validate_policy(
+        "MCP_TOOLS_DENY", deny, known
+    )
+    if problems:
+        if _env_flag("MCP_TOOLS_POLICY_STRICT", default=True):
+            sys.exit(
+                f"[{APP_NAME} mcp] invalid tool policy: {'; '.join(problems)}. "
+                "Fix the patterns (fnmatch globs; '*' is supported) or set "
+                "MCP_TOOLS_POLICY_STRICT=false to warn instead of failing."
+            )
+        for problem in problems:
+            print(f"[{APP_NAME} mcp] warning: {problem}", file=sys.stderr)
+    # Issue #5: read-only filtering applies BEFORE wildcard allow/deny.
+    read_only_hidden = _WRITE_TOOLS if _READ_ONLY else frozenset()
+    hidden_read_only: list[str] = []
+    hidden_policy: list[str] = []
     for name in sorted(names):
-        if _policy_excludes(name, allow, deny):
+        if name in read_only_hidden:
             del registry[name]
-            removed.append(name)
-    for name in sorted(_TOOL_REGISTRY):
-        if _policy_excludes(name, allow, deny):
+            _READ_ONLY_HIDDEN.add(name)
+            hidden_read_only.append(name)
+        elif _policy_excludes(name, allow, deny):
+            del registry[name]
             _POLICY_EXCLUDED.add(name)
-            removed.append(name)
-    if removed:
-        shown = ", ".join(removed[:10]) + (" ..." if len(removed) > 10 else "")
-        print(f"[{APP_NAME} mcp] tool policy active: {len(removed)} tool(s) hidden ({shown})", file=sys.stderr)
+            hidden_policy.append(name)
+    for name in sorted(_TOOL_REGISTRY):
+        if name in read_only_hidden:
+            _READ_ONLY_HIDDEN.add(name)
+            hidden_read_only.append(name)
+        elif _policy_excludes(name, allow, deny):
+            _POLICY_EXCLUDED.add(name)
+            hidden_policy.append(name)
+    if hidden_read_only:
+        shown = ", ".join(hidden_read_only[:10]) + (" ..." if len(hidden_read_only) > 10 else "")
+        print(
+            f"[{APP_NAME} mcp] read-only mode: {len(hidden_read_only)} write tool(s) "
+            f"hidden from discovery (TOOL_ANNOTATIONS classification): {shown}",
+            file=sys.stderr,
+        )
+    if hidden_policy:
+        shown = ", ".join(hidden_policy[:10]) + (" ..." if len(hidden_policy) > 10 else "")
+        print(
+            f"[{APP_NAME} mcp] tool policy active: {len(hidden_policy)} tool(s) hidden "
+            f"by MCP_TOOLS_ALLOW/MCP_TOOLS_DENY: {shown}",
+            file=sys.stderr,
+        )
 
 
 async def _send_json(send: Callable[[dict[str, Any]], Any], status: int, payload: dict[str, Any]) -> None:
@@ -2070,8 +2183,6 @@ def _main() -> None:
     load_dotenv(ENV_PATH, override=False)
     _READ_ONLY = _env_flag("NPM_READ_ONLY")
     _apply_tool_policy(_csv_env("MCP_TOOLS_ALLOW"), _csv_env("MCP_TOOLS_DENY"))
-    if _READ_ONLY:
-        print(f"[{APP_NAME} mcp] read-only mode: write tools blocked ({', '.join(WRITE_TOOL_PREFIXES)}*)", file=sys.stderr)
 
     transport = (os.getenv("MCP_TRANSPORT") or "stdio").strip().lower()
     if transport == "stdio":

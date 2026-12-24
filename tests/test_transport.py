@@ -236,16 +236,22 @@ def test_stdio_meta_mode_fresh_process(base_env, fake_npm):
 
 
 def test_stdio_read_only_blocks_writes(base_env, fake_npm):
+    """Issue #5: typed read-only mode HIDES write tools from tools/list; naming
+    a hidden write directly is blocked at the SDK level (unknown tool) and
+    never executed. Structured read_only dispatch errors stay covered for meta
+    mode (npm_call) in test_annotations/test_policy_globs."""
     proc = spawn_server({**base_env, "MCP_TRANSPORT": "stdio", "NPM_READ_ONLY": "true"})
     rpc = StdioRPC(proc)
     try:
-        mcp_tools_list(rpc)  # initialize handshake
+        names = {tool["name"] for tool in mcp_tools_list(rpc)}
+        assert "npm_delete_stream" not in names  # write: hidden from discovery
+        assert "npm_list_streams" in names  # read: still advertised
         called = rpc.call(
             "tools/call",
             {"name": "npm_delete_stream", "arguments": {"id": 7}},
         )
-        payload = json.loads(called["result"]["content"][0]["text"])
-        assert payload["error_type"] == "read_only"
+        text = called["result"]["content"][0]["text"]
+        assert "npm_delete_stream" in text  # unknown-tool block, not executed
         assert not any(r["method"] == "DELETE" for r in fake_npm.requests)
     finally:
         rpc.close()
