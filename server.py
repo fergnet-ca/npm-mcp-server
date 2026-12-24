@@ -11,7 +11,12 @@ One server, two transports (mcp SDK 2.0 required for HTTP mode):
   of at least 32 characters (generate with ``openssl rand -hex 32``).
   Unauthenticated requests get a structured 401 JSON error; ``GET /health``
   is open for container healthchecks. Meant to run behind a TLS-terminating
-  reverse proxy (the container itself speaks plain HTTP).
+  reverse proxy (the container itself speaks plain HTTP). Issue #6 hardening:
+  request bodies are bounded (``MCP_HTTP_MAX_BODY_BYTES``, default 4 MiB;
+  oversized bodies get a structured 413 before parsing), and Host/Origin
+  validation is opt-in via ``MCP_ALLOWED_HOSTS``/``MCP_ALLOWED_ORIGINS``
+  (SDK DNS-rebinding protection); absent Origin is accepted for non-browser
+  MCP clients.
 
 Tool policy (any transport):
 - ``MCP_TOOLS_ALLOW`` / ``MCP_TOOLS_DENY``: comma-separated tool-name filters.
@@ -36,10 +41,20 @@ Tool policy (any transport):
 
 Upstream TLS: ``NPM_API_VERIFY_SSL=false`` disables certificate verification
 for self-signed/local NPM instances (verification is on by default).
+
+Issue #2: the generic ``npm_get`` raw-API tool was REMOVED from the catalogue
+(53 -> 52 tools); use the typed tools instead (e.g. ``npm_list_settings``).
+All upstream response data and error previews pass through a central recursive
+redaction of known secret fields (passwords, secrets, tokens, private keys,
+DNS provider credentials, ...); non-sensitive diagnostics are preserved.
+Issue #8: the login token cache respects the NPM/JWT ``exp`` claim for timing
+(refresh margin included), falling back to a bounded TTL when absent/invalid;
+``NPM_API_TIMEOUT_SECONDS`` configures the upstream client timeout.
 """
 from __future__ import annotations
 
 import atexit
+import base64
 import difflib
 import fnmatch
 import inspect
@@ -76,8 +91,38 @@ APP_NAME = "nginx-proxy-manager"
 APP_VERSION = "2026.12.00"
 ENV_PATH = Path.home() / ".hermes" / ".env"
 DEFAULT_TIMEOUT = 30.0
+# Issue #8: upstream client timeout, env-configurable (validated positive
+# bounded value); certificate operations get a longer explicit floor.
+MIN_TIMEOUT_SECONDS = 1
+MAX_TIMEOUT_SECONDS = 3600
+CERT_TIMEOUT_SECONDS = 120.0
+# Issue #8: token cache timing. NPM tokens are JWTs; when an ``exp`` claim is
+# present it drives cache expiry (minus a refresh margin so tokens are renewed
+# shortly BEFORE expiry). Absent/invalid exp falls back to the bounded TTL.
 TOKEN_TTL_SECONDS = 10 * 60
+TOKEN_REFRESH_MARGIN_SECONDS = 30
 MIN_API_KEY_LENGTH = 32
+# Issue #6: bounded HTTP request body size (documented 4 MiB default),
+# enforced for Content-Length AND chunked bodies before parsing.
+DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
+MAX_BODY_BYTES_LIMIT = 64 * 1024 * 1024
+# Issue #2: central recursive redaction of known secret fields in upstream
+# response data and error previews (logs never carry them either).
+REDACTED = "***"
+_SECRET_KEY_EXACT = frozenset(
+    {
+        "password",
+        "secret",
+        "token",
+        "private_key",
+        "certificate_key",
+        "dns_provider_credentials",
+        "api_key",
+        "passphrase",
+        "auth_secret",
+    }
+)
+_SECRET_KEY_SUFFIXES = ("_secret", "_token", "_password", "_credentials", "_key")
 # Naming-convention cross-check for the TOOL_ANNOTATIONS read/write
 # classification (asserted in the test suite); enforcement itself consults the
 # catalogue snapshot (_WRITE_TOOLS), never these prefixes (issue #5).
@@ -174,7 +219,6 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     "npm_list_settings": _READ,
     "npm_get_setting": _READ,
     "npm_update_setting": _UPDATE,
-    "npm_get": _READ,
     "npm_discover": _META_DISCOVER,
     "npm_call": _META_CALL,
 }
@@ -1051,12 +1095,71 @@ def _api_url(cfg: dict[str, str], path: str) -> str:
     return f"{cfg['base_url']}/api{path}"
 
 
+def _is_secret_key(key: str) -> bool:
+    """Issue #2: known-secret field classification (case-insensitive)."""
+    lowered = str(key).lower()
+    return lowered in _SECRET_KEY_EXACT or lowered.endswith(_SECRET_KEY_SUFFIXES)
+
+
+def _redact(value: Any) -> Any:
+    """Issue #2: central recursive redaction of secret-bearing fields.
+
+    Replaces values of known secret fields with ``REDACTED`` at any nesting
+    depth (objects and arrays); every other value — ids, names, domains,
+    statuses, error messages — is preserved as a non-sensitive diagnostic.
+    """
+    if isinstance(value, dict):
+        return {
+            key: (REDACTED if _is_secret_key(key) else _redact(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    return value
+
+
+def _redact_preview(text: str, limit: int = 2000) -> str:
+    """Issue #2: redact an upstream text preview (JSON-aware), then truncate."""
+    truncated = text[:limit]
+    try:
+        parsed = json.loads(truncated)
+    except ValueError:
+        return truncated
+    return json.dumps(_redact(parsed))
+
+
+def _api_timeout() -> float:
+    """Issue #8: NPM_API_TIMEOUT_SECONDS — validated positive bounded value."""
+    raw = (os.getenv("NPM_API_TIMEOUT_SECONDS") or "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT
+    try:
+        value = int(raw)
+    except ValueError:
+        sys.exit(
+            f"[{APP_NAME} mcp] NPM_API_TIMEOUT_SECONDS must be a positive integer "
+            f"number of seconds (got '{raw}')."
+        )
+    if not MIN_TIMEOUT_SECONDS <= value <= MAX_TIMEOUT_SECONDS:
+        sys.exit(
+            f"[{APP_NAME} mcp] NPM_API_TIMEOUT_SECONDS must be between "
+            f"{MIN_TIMEOUT_SECONDS} and {MAX_TIMEOUT_SECONDS} seconds (got {value})."
+        )
+    return float(value)
+
+
+def _cert_request_timeout() -> float:
+    """Issue #8: explicit longer floor for certificate operations (DNS
+    challenges and issuances can outlive the default request timeout)."""
+    return max(_api_timeout(), CERT_TIMEOUT_SECONDS)
+
+
 def _get_client() -> httpx.Client:
     global _CLIENT
     with _CLIENT_LOCK:
         if _CLIENT is None:
             verify = not (os.getenv("NPM_API_VERIFY_SSL", "").strip().lower() in {"0", "false", "no", "off"})
-            _CLIENT = httpx.Client(timeout=DEFAULT_TIMEOUT, verify=verify)
+            _CLIENT = httpx.Client(timeout=_api_timeout(), verify=verify)
         return _CLIENT
 
 
@@ -1077,10 +1180,35 @@ def _safe_response_payload(response: httpx.Response) -> Any:
     content_type = response.headers.get("content-type", "").lower()
     if "json" in content_type:
         try:
-            return response.json()
+            return _redact(response.json())
         except ValueError:
-            return {"raw_text": response.text[:2000], "content_type": content_type, "invalid_json": True}
-    return {"raw_text": response.text[:2000], "content_type": content_type or None}
+            return {
+                "raw_text": _redact_preview(response.text, 2000),
+                "content_type": content_type,
+                "invalid_json": True,
+            }
+    return {"raw_text": _redact_preview(response.text, 2000), "content_type": content_type or None}
+
+
+def _token_expiry_epoch(token: str) -> float | None:
+    """Issue #8: decode the JWT ``exp`` claim for CACHE TIMING only.
+
+    Never an authentication decision — a malformed/absent claim simply falls
+    back to the bounded TTL. Returns the absolute expiry epoch or None.
+    """
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        payload = parts[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        exp = claims.get("exp") if isinstance(claims, dict) else None
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+            return None
+        return float(exp)
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return None
 
 
 def _authenticate(force: bool = False) -> dict[str, Any]:
@@ -1107,7 +1235,15 @@ def _authenticate(force: bool = False) -> dict[str, Any]:
                 json={"identity": cfg["email"], "secret": cfg["password"]},
             )
             response.raise_for_status()
-            data = _safe_response_payload(response)
+            # Issue #2: the payload is redacted for shape/diagnostic checks,
+            # but the token itself is read from the RAW response (redaction
+            # masks secret-bearing fields, including this one).
+            raw_payload = None
+            try:
+                raw_payload = response.json()
+            except ValueError:
+                raw_payload = None
+            data = _redact(raw_payload) if raw_payload is not None else _safe_response_payload(response)
             if not isinstance(data, dict):
                 _TOKEN = None
                 _TOKEN_EXPIRES_AT = 0.0
@@ -1116,7 +1252,7 @@ def _authenticate(force: bool = False) -> dict[str, Any]:
                     path="/tokens",
                     auth_response_type=type(data).__name__,
                 )
-            token = data.get("token")
+            token = raw_payload.get("token") if isinstance(raw_payload, dict) else None
             if not token:
                 _TOKEN = None
                 _TOKEN_EXPIRES_AT = 0.0
@@ -1131,7 +1267,13 @@ def _authenticate(force: bool = False) -> dict[str, Any]:
                     message = "Authenticated to Nginx Proxy Manager but no token was returned."
                 return _tool_error(message, auth_response_keys=sorted(data.keys()))
             _TOKEN = str(token)
-            _TOKEN_EXPIRES_AT = time.time() + TOKEN_TTL_SECONDS
+            # Issue #8: respect the token's own expiry for cache timing, with a
+            # refresh margin so the next login happens shortly BEFORE expiry.
+            # Absent/invalid exp falls back to the bounded TTL.
+            exp = _token_expiry_epoch(_TOKEN)
+            _TOKEN_EXPIRES_AT = (
+                exp - TOKEN_REFRESH_MARGIN_SECONDS if exp is not None else time.time() + TOKEN_TTL_SECONDS
+            )
             return {
                 "ok": True,
                 "needs_configuration": False,
@@ -1143,7 +1285,7 @@ def _authenticate(force: bool = False) -> dict[str, Any]:
         except httpx.HTTPStatusError as exc:
             _TOKEN = None
             _TOKEN_EXPIRES_AT = 0.0
-            body = exc.response.text[:1000]
+            body = _redact_preview(exc.response.text, 1000)
             message = "Nginx Proxy Manager rejected the configured credentials."
             if exc.response.status_code not in (401, 403):
                 message = "Nginx Proxy Manager authentication request failed."
@@ -1170,6 +1312,7 @@ def _request(
     params: dict[str, Any] | None = None,
     json_body: Any = None,
     retry_auth: bool = True,
+    request_timeout: float | None = None,
 ) -> dict[str, Any]:
     cfg = _config()
     attempts = 2 if retry_auth else 1
@@ -1182,13 +1325,14 @@ def _request(
             if not auth.get("ok"):
                 return auth
 
-            response = client.request(
-                method,
-                _api_url(cfg, clean_path),
-                params=params,
-                json=json_body,
-                headers={"Authorization": f"Bearer {auth['token']}"},
-            )
+            kwargs: dict[str, Any] = {"headers": {"Authorization": f"Bearer {auth['token']}"}}
+            if params is not None:
+                kwargs["params"] = params
+            if json_body is not None:
+                kwargs["json"] = json_body
+            if request_timeout is not None:
+                kwargs["timeout"] = request_timeout
+            response = client.request(method, _api_url(cfg, clean_path), **kwargs)
             if response.status_code in (401, 403) and attempt + 1 < attempts:
                 continue
 
@@ -1202,7 +1346,7 @@ def _request(
                 "data": data,
             }
     except httpx.HTTPStatusError as exc:
-        body = exc.response.text[:2000]
+        body = _redact_preview(exc.response.text, 2000)
         return _tool_error(
             "Nginx Proxy Manager API request failed.",
             status_code=exc.response.status_code,
@@ -1468,14 +1612,14 @@ def npm_create_certificate(
         certificate=certificate,
         certificate_key=certificate_key,
     )
-    return _request("POST", "/nginx/certificates", json_body=payload)
+    return _request("POST", "/nginx/certificates", json_body=payload, request_timeout=_cert_request_timeout())
 
 
 @tool(description="Renew a certificate by ID.")
 @_tool_guard
 def npm_renew_certificate(id: int) -> dict[str, Any]:
     _validate_id("id", id)
-    return _request("POST", f"/nginx/certificates/{id}/renew")
+    return _request("POST", f"/nginx/certificates/{id}/renew", request_timeout=_cert_request_timeout())
 
 
 @tool(description="Delete a certificate by ID.")
@@ -1991,12 +2135,6 @@ def npm_update_setting(
     return _request("PUT", f"/settings/{cleaned}", json_body=payload)
 
 
-@tool(description="Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.")
-@_tool_guard
-def npm_get(path: str) -> dict[str, Any]:
-    return _request("GET", _validate_api_path(path))
-
-
 if _META_TOOLS:
     _register_meta_tools()
 
@@ -2124,12 +2262,49 @@ async def _send_json(send: Callable[[dict[str, Any]], Any], status: int, payload
     await send({"type": "http.response.body", "body": body})
 
 
-class _BearerAuthAndHealthMiddleware:
-    """ASGI middleware: open GET /health, bearer-token gate for everything else."""
+def _max_body_bytes() -> int:
+    """Issue #6: MCP_HTTP_MAX_BODY_BYTES — validated positive bounded value."""
+    raw = (os.getenv("MCP_HTTP_MAX_BODY_BYTES") or "").strip()
+    if not raw:
+        return DEFAULT_MAX_BODY_BYTES
+    try:
+        value = int(raw)
+    except ValueError:
+        sys.exit(
+            f"[{APP_NAME} mcp] MCP_HTTP_MAX_BODY_BYTES must be a positive integer "
+            f"number of bytes (got '{raw}')."
+        )
+    if not 0 < value <= MAX_BODY_BYTES_LIMIT:
+        sys.exit(
+            f"[{APP_NAME} mcp] MCP_HTTP_MAX_BODY_BYTES must be between 1 and "
+            f"{MAX_BODY_BYTES_LIMIT} bytes (got {value})."
+        )
+    return value
 
-    def __init__(self, app: Any, token: str) -> None:
+
+def _too_large_payload(limit: int) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "error_type": "payload_too_large",
+        "message": (
+            f"Request body exceeds the {limit}-byte limit "
+            "(MCP_HTTP_MAX_BODY_BYTES). Send a smaller JSON-RPC message."
+        ),
+        "max_bytes": limit,
+    }
+
+
+class _BearerAuthAndHealthMiddleware:
+    """ASGI middleware: open GET /health, bearer-token gate for everything
+    else, and the issue #6 bounded request body (structured 413 before the
+    SDK parses anything; the SDK's own limit middleware is the chunked-body
+    backstop and its plain 413 is rewritten to the structured payload here).
+    """
+
+    def __init__(self, app: Any, token: str, max_body_bytes: int) -> None:
         self.app = app
         self.token = token
+        self.max_body_bytes = max_body_bytes
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
@@ -2158,21 +2333,97 @@ class _BearerAuthAndHealthMiddleware:
                 },
             )
             return
-        await self.app(scope, receive, send)
+        # Issue #6: declared Content-Length over the limit is rejected here,
+        # before any buffering (the SDK middleware catches chunked overflow).
+        declared = headers.get(b"content-length", b"").decode("latin-1").strip()
+        if declared:
+            try:
+                if int(declared) > self.max_body_bytes:
+                    await _send_json(send, 413, _too_large_payload(self.max_body_bytes))
+                    return
+            except ValueError:
+                pass
+        await self.app(scope, receive, _structured_413_send(send, self.max_body_bytes))
+
+
+def _structured_413_send(send: Any, limit: int) -> Any:
+    """Rewrite the SDK middleware's plain-text 413 into the structured payload."""
+    state = {"replacing": False, "sent": False}
+
+    async def wrapped(message: dict[str, Any]) -> None:
+        if message.get("type") == "http.response.start":
+            if message.get("status") == 413:
+                state["replacing"] = True
+                body = json.dumps(_too_large_payload(limit)).encode()
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 413,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode()),
+                            (b"cache-control", b"no-store"),
+                        ],
+                    }
+                )
+                return
+            await send(message)
+            return
+        if message.get("type") == "http.response.body":
+            if state["replacing"]:
+                if not state["sent"]:
+                    state["sent"] = True
+                    await send({"type": "http.response.body", "body": json.dumps(_too_large_payload(limit)).encode()})
+                return
+            await send(message)
+            return
+        await send(message)
+
+    return wrapped
+
+
+def _transport_security() -> tuple[Any, bool]:
+    """Issue #6: explicit allowed Hosts/Origins via SDK transport security.
+
+    Returns (settings, configured). When MCP_ALLOWED_HOSTS/MCP_ALLOWED_ORIGINS
+    are set, DNS-rebinding protection is ENABLED with those values (exact
+    match, or a ``:*`` wildcard-port pattern); otherwise protection stays
+    disabled for plain reverse-proxy deployments (documented). Absent Origin
+    headers are accepted by the SDK for non-browser MCP clients.
+    """
+    hosts = sorted(_csv_env("MCP_ALLOWED_HOSTS") or [])
+    origins = sorted(_csv_env("MCP_ALLOWED_ORIGINS") or [])
+    configured = bool(hosts or origins)
+    if TransportSecuritySettings is None:
+        return None, configured
+    return (
+        TransportSecuritySettings(
+            enable_dns_rebinding_protection=configured,
+            allowed_hosts=hosts,
+            allowed_origins=origins,
+        ),
+        configured,
+    )
 
 
 def _run_http(host: str, port: int, token: str) -> None:
     import uvicorn
 
-    kwargs: dict[str, Any] = {"streamable_http_path": "/mcp", "host": host}
-    if TransportSecuritySettings is not None:
-        # The service is expected behind a TLS-terminating reverse proxy
-        # (Cloudflare origin certs); the bearer token is the real gate.
-        kwargs["transport_security"] = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    max_body_bytes = _max_body_bytes()
+    security, configured = _transport_security()
+    kwargs: dict[str, Any] = {
+        "streamable_http_path": "/mcp",
+        "host": host,
+        "max_request_body_size": max_body_bytes,
+    }
+    if security is not None:
+        kwargs["transport_security"] = security
     app = mcp.streamable_http_app(**kwargs)
-    wrapped = _BearerAuthAndHealthMiddleware(app, token)
+    wrapped = _BearerAuthAndHealthMiddleware(app, token, max_body_bytes)
     print(
-        f"[{APP_NAME} mcp] streamable HTTP on http://{host}:{port}/mcp (bearer auth; GET /health open)",
+        f"[{APP_NAME} mcp] streamable HTTP on http://{host}:{port}/mcp "
+        f"(bearer auth; GET /health open; body limit {max_body_bytes} bytes; "
+        f"host/origin validation {'ENABLED' if configured else 'disabled'})",
         file=sys.stderr,
     )
     uvicorn.run(wrapped, host=host, port=port, log_level="info")
@@ -2183,6 +2434,8 @@ def _main() -> None:
     load_dotenv(ENV_PATH, override=False)
     _READ_ONLY = _env_flag("NPM_READ_ONLY")
     _apply_tool_policy(_csv_env("MCP_TOOLS_ALLOW"), _csv_env("MCP_TOOLS_DENY"))
+    # Issue #8: fail fast on an invalid timeout configuration (any transport).
+    _api_timeout()
 
     transport = (os.getenv("MCP_TRANSPORT") or "stdio").strip().lower()
     if transport == "stdio":
@@ -2204,6 +2457,8 @@ def _main() -> None:
         sys.exit("MCP_PORT must be an integer.")
     if not 1 <= port <= 65535:
         sys.exit("MCP_PORT must be between 1 and 65535.")
+    # Issue #6: fail fast on an invalid body-size configuration.
+    _max_body_bytes()
     _run_http(host, port, token)
 
 

@@ -1,7 +1,7 @@
 {
   "note": "Golden contract snapshot of the npm-mcp-server MCP surface. Regenerate with UPDATE_GOLDEN=1 after an approved change; test_contract_golden fails on drift.",
   "typed": {
-    "tool_count": 53,
+    "tool_count": 52,
     "tools": [
       {
         "name": "npm_auth_status",
@@ -122,11 +122,6 @@
         "name": "npm_enable_stream",
         "description": "Enable a stream by ID. Not idempotent.",
         "input_schema_sha256": "0736da4353358345ad6443f02e3684f81b532e22426dd040ed97122bc63bad93"
-      },
-      {
-        "name": "npm_get",
-        "description": "Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.",
-        "input_schema_sha256": "d9a9cc91485aa6a9d3ecfd5b5170d4911ba9b197c6d7e8114829ab4ab725005d"
       },
       {
         "name": "npm_get_access_list",
@@ -314,7 +309,7 @@
     ]
   },
   "meta": {
-    "tool_count": 55,
+    "tool_count": 54,
     "tools": [
       {
         "name": "npm_auth_status",
@@ -445,11 +440,6 @@
         "name": "npm_enable_stream",
         "description": "Enable a stream by ID. Not idempotent.",
         "input_schema_sha256": "0736da4353358345ad6443f02e3684f81b532e22426dd040ed97122bc63bad93"
-      },
-      {
-        "name": "npm_get",
-        "description": "Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.",
-        "input_schema_sha256": "d9a9cc91485aa6a9d3ecfd5b5170d4911ba9b197c6d7e8114829ab4ab725005d"
       },
       {
         "name": "npm_get_access_list",

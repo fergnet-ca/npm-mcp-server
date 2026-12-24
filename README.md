@@ -1,9 +1,11 @@
 # npm-mcp-server
 
 Nginx Proxy Manager (NPM) control as an MCP server. Exposes NPM's REST API as
-53 strictly-typed read/write tools (proxy hosts, redirection hosts, dead hosts,
-TCP/UDP streams, certificates, access lists, users, global settings, audit log,
-raw API access) so an MCP client can manage the proxy without raw curl.
+52 strictly-typed read/write tools (proxy hosts, redirection hosts, dead hosts,
+TCP/UDP streams, certificates, access lists, users, global settings, audit log)
+so an MCP client can manage the proxy without raw curl. The former generic
+`npm_get` raw-API tool was removed (issue #2) — see
+[Migration: npm_get removal](#migration-npm_get-removal-issue-2).
 
 One server, one image — the transport is chosen at runtime:
 
@@ -26,18 +28,26 @@ Docker image, and the skills are exposed to agents as MCP resources
 | `NPM_API_EMAIL` | — | NPM admin email. |
 | `NPM_API_PASSWORD` | — | NPM admin password. |
 | `NPM_API_VERIFY_SSL` | `true` | Set `false` to skip upstream TLS verification (self-signed / local NPM). |
+| `NPM_API_TIMEOUT_SECONDS` | `30` | Upstream HTTP client timeout in seconds. Validated positive integer, 1–3600; invalid values fail startup with a clear error. Certificate create/renew use an explicit longer floor (`max(configured, 120)`). |
 | `MCP_TRANSPORT` | `stdio` | `stdio` or `http`. |
 | `MCP_HOST` | `0.0.0.0` | HTTP-mode listen address. |
 | `MCP_PORT` | `8080` | HTTP-mode listen port. MCP endpoint is served at `/mcp`. |
 | `API_ACCESS_TOKEN` | — | **Required in HTTP mode**, minimum 32 characters. Bearer key for all `/mcp` requests. |
+| `MCP_HTTP_MAX_BODY_BYTES` | `4194304` (4 MiB) | HTTP request body size limit in bytes (1–67108864). Enforced for Content-Length and chunked bodies before parsing; oversized requests get a structured `413` (`error_type: payload_too_large`). Invalid values fail startup. |
+| `MCP_ALLOWED_HOSTS` | — | Comma-separated allowed `Host` header values (exact, or `host:*` wildcard-port). Setting either this or `MCP_ALLOWED_ORIGINS` enables SDK DNS-rebinding protection; unset keeps it disabled for plain reverse-proxy deployments. |
+| `MCP_ALLOWED_ORIGINS` | — | Comma-separated allowed `Origin` values (exact, or `origin:*` wildcard-port). Absent `Origin` (non-browser MCP clients) is accepted. Bad Host → `421`, bad Origin → `403`. |
 | `MCP_TOOLS_ALLOW` | — | Comma-separated allowlist of tool names or fnmatch globs (`*`); all others are hidden. |
 | `MCP_TOOLS_DENY` | — | Comma-separated denylist of tool names or fnmatch globs (`*`); matching tools are hidden. Deny wins over allow. |
 | `MCP_TOOLS_POLICY_STRICT` | `true` | `false` downgrades malformed/unmatched policy patterns from a startup failure to a warning (compatibility option). |
 | `NPM_READ_ONLY` | `false` | `true` hides write tools (per the `readOnlyHint` annotation catalogue) from `tools/list` and `npm_discover`, and blocks them at dispatch with a structured error. |
-| `MCP_META_TOOLS` | `false` | `true` exposes a collapsed two-tool surface (`npm_discover` + `npm_call`) instead of the 53 typed tools. See [Meta-tool mode](#meta-tool-mode). |
+| `MCP_META_TOOLS` | `false` | `true` exposes a collapsed two-tool surface (`npm_discover` + `npm_call`) instead of the 52 typed tools. See [Meta-tool mode](#meta-tool-mode). |
 
-The server authenticates against NPM's `/api/tokens` and caches the JWT for
-10 minutes, retrying once on expiry.
+The server authenticates against NPM's `/api/tokens` and caches the returned
+JWT. When the token carries an `exp` claim, cache expiry follows it (minus a
+30-second refresh margin, so the token is renewed shortly *before* expiry);
+absent/invalid `exp` falls back to a bounded 10-minute TTL. Login is
+thread-safe, and a stale token triggers exactly one bounded re-login retry on
+`401`/`403` (ambiguous transport failures are never repeated).
 
 ### Generating the bearer key
 
@@ -101,6 +111,45 @@ MCP_TOOLS_ALLOW="npm_*proxy_host*" python server.py   # same idea as a glob
 NPM_READ_ONLY=true python server.py
 ```
 
+## Migration: npm_get removal (issue #2)
+
+**Breaking change.** The generic raw-API tool `npm_get(path)` was removed from
+the public catalogue (53 → 52 tools). It accepted any relative NPM API path,
+which duplicated typed tools, bypassed per-tool policy granularity, and
+encouraged reaching for raw paths instead of purpose-built tools. There is no
+replacement generic route: if an endpoint is uncovered, add a dedicated typed
+tool with explicit validation, authorization classification and tests.
+
+Neither mode advertises or dispatches `npm_get` anymore — an explicit
+`npm_call(tool="npm_get")` returns an `unknown_tool` error with **no upstream
+request**, and `MCP_TOOLS_ALLOW`/`MCP_TOOLS_DENY`/`NPM_READ_ONLY` cannot
+re-enable it (removal is structural, not policy-driven). The internal upstream
+GET helpers used by typed handlers are unchanged.
+
+Migration to typed equivalents:
+
+| Was | Use instead |
+|-----|-------------|
+| `npm_get("/settings")` | `npm_list_settings` |
+| `npm_get("/users/me")` | `npm_get_user("me")` |
+| `npm_get("/nginx/proxy-hosts")` | `npm_list_proxy_hosts` |
+| `npm_get("/nginx/certificates/<id>")` | `npm_get_certificate(id)` |
+| `npm_get("/audit-log")` | `npm_get_audit_log` |
+| any other raw path | the typed tool for that domain, or a new dedicated tool |
+
+## Response redaction (issue #2)
+
+All upstream response data and error previews pass through a central recursive
+redaction: values of known secret fields are replaced with `***` at any nesting
+depth (objects and arrays), while ids, names, domains, statuses and error
+messages are preserved as diagnostics. Masked field families include
+`password`, `secret`, `token`, `private_key`, `certificate_key`,
+`dns_provider_credentials`, `api_key`, `passphrase` and `auth_secret` (exact
+names, case-insensitive, plus `*_secret`/`*_token`/`*_password`/
+`*_credentials`/`*_key` suffixes). The server's own login credentials and the
+bearer token never appear in tool results, error envelopes or logs — in typed
+and meta mode alike.
+
 ## Run (stdio)
 
 ```bash
@@ -160,9 +209,36 @@ image is `ghcr.io/fergnet-ca/npm-mcp-server:2026.12.00` (also `:latest`).
 
 **Behind a reverse proxy:** the container serves plain HTTP on `MCP_PORT`;
 terminate TLS at your proxy (e.g. Cloudflare origin certificates) and forward
-to the container's `/mcp` path. DNS-rebinding protection is disabled in the
-SDK layer because the public `Host` header belongs to the proxy; the bearer
+to the container's `/mcp` path. DNS-rebinding protection is disabled by
+default because the public `Host` header belongs to the proxy; the bearer
 token is the actual gate. Point MCP clients at `https://<proxy-host>/mcp`.
+
+**Trusted reverse-proxy configuration (issue #6).** For deployments where the
+proxy hostname is known, enable SDK Host/Origin validation instead of leaving
+rebinding protection globally off:
+
+```bash
+# NPM-managed proxy: allow the public hostname on any proxy port.
+MCP_ALLOWED_HOSTS="npm.example.com:*" python server.py
+# Cloudflare Access in front of NPM: allow the Access hostname and origins.
+MCP_ALLOWED_HOSTS="npm.example.com:*,access.example.com:*" \
+MCP_ALLOWED_ORIGINS="https://npm.example.com,https://access.example.com" \
+  python server.py
+```
+
+Entries are exact matches or `:*` wildcard-port patterns. Bad `Host` → `421`,
+bad `Origin` → `403`; an **absent** `Origin` is accepted (non-browser MCP
+clients such as the Hermes Agent and SDK clients do not send one). Bearer auth
+stays constant-time (`secrets.compare_digest`) and `GET /health` stays open,
+minimal and independent — no new unauthenticated public path is introduced.
+
+**Cloudflare Access vs native bearer auth.** When Cloudflare Access fronts the
+proxy, it terminates its own OAuth-style auth (CF JWT / Access cookie) before
+requests reach this container; that is *upstream* authentication of the user.
+The server's native `API_ACCESS_TOKEN` bearer auth is a separate, mandatory
+gate for every `/mcp` request and is never replaced by Access headers — do not
+trust spoofable `Forwarded`/`X-Forwarded-*` headers from arbitrary peers as an
+auth or host-validation substitute.
 
 ## Skills
 
@@ -185,7 +261,7 @@ skill resources (a warning is printed to stderr).
 
 ## Meta-tool mode
 
-Set `MCP_META_TOOLS=true` to replace the 53 typed tools with two meta-tools:
+Set `MCP_META_TOOLS=true` to replace the 52 typed tools with two meta-tools:
 
 - **`npm_discover(query)`** — searches tool names and descriptions and returns
   the matching tools with their input schemas and annotation hints (compact
@@ -200,7 +276,7 @@ The `skill://` resources are exposed exactly as in typed mode — read the
 relevant skill before discovering/calling in that domain.
 
 **When to use it:** MCP clients that load every tool schema into the model
-context (Claude Desktop and similar). 53 schemas are a large fixed token cost;
+context (Claude Desktop and similar). 52 schemas are a large fixed token cost;
 two meta-tool schemas plus on-demand discovery are not. Clients with their own
 deferral/loading mechanisms (e.g. Hermes Agent) don't need this mode — the
 typed surface is cheaper for them to use directly.
@@ -235,8 +311,9 @@ and `npm_discover` returns the same hints per catalogued tool in meta mode.
 Classification is audited against the upstream NPM backend and a live
 2.17.1 instance:
 
-- **read** (`npm_list_*`, `npm_get_*`, status checks, `npm_test_http_challenge`,
-  `npm_get`): `readOnlyHint: true`, `idempotentHint: true`, `openWorldHint: true`
+- **read** (`npm_list_*`, `npm_get_*`, status checks,
+  `npm_test_http_challenge`): `readOnlyHint: true`, `idempotentHint: true`,
+  `openWorldHint: true`
   — none of these mutate NPM configuration (the ACME test-http probe only
   checks domain reachability).
 - **create / enable / renew**: `readOnlyHint: false`, `destructiveHint: false`,
@@ -285,8 +362,9 @@ the upstream backend source and a live NPM 2.17.1 instance:
 Settings, reports and DNS providers have no upstream expansion, so their tools
 advertise none. Example: `npm_list_proxy_hosts(expand=["owner", "certificate"])`
 or `npm_get_access_list(id=3, expand="items,clients,proxy_hosts")`. Expanded
-related objects ride along in the normal `data` envelope; access-list item
-passwords stay masked upstream (see the redaction notes in the issue #2 work).
+related objects ride along in the normal `data` envelope; secret-bearing fields
+at any depth (access-list item passwords, certificate `meta` credentials, user
+auth secrets) are masked by the central redaction described above.
 
 ## Compatibility notes
 
@@ -318,9 +396,16 @@ upstream call hits a fake NPM API (`tests/conftest.py::FakeNPM`) via
 `httpx.MockTransport` in-process or a stdlib HTTP server for the subprocess
 transport tests. Coverage: auth caching/refresh/concurrency, upstream errors
 and timeouts, payload construction, partial updates and empty-update
-rejection, input validation, secret-redaction baseline, read-only and
+rejection, input validation, recursive secret redaction (issue #2, typed and
+meta modes), token expiry via fake-clock tests — exp-driven cache timing,
+refresh margin, bounded-TTL fallback, one bounded retry and no repeat on
+transport failures (issue #8), `NPM_API_TIMEOUT_SECONDS` validation reaching
+the httpx client and the longer certificate-operation timeout, HTTP body
+limits (Content-Length and chunked, structured 413) and Host/Origin
+validation with absent-Origin acceptance (issue #6), read-only and
 allow/deny policies, typed AND meta modes (isolated module loads),
-`npm_discover`/`npm_call` (malformed args, denied/unknown tools, 53/53
+`npm_discover`/`npm_call` (malformed args, denied/unknown tools, removed
+`npm_get` contract, 52/52
 parity), tool annotation catalogue drift checks (issue #1), multi-value
 expand encoding and the per-endpoint relation matrix (issue #9), streamable
 HTTP (health, missing/invalid bearer, initialize, session,
@@ -332,7 +417,7 @@ refactors diff against.
 ```bash
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest -q          # 119 tests, ~50s
+.venv/bin/python -m pytest -q          # 179 tests, ~80s
 ```
 
 Regenerate the golden snapshot after an approved contract change (then commit

@@ -53,6 +53,7 @@ _SERVER_ENV_KEYS = (
     "NPM_API_EMAIL",
     "NPM_API_PASSWORD",
     "NPM_API_VERIFY_SSL",
+    "NPM_API_TIMEOUT_SECONDS",
     "MCP_META_TOOLS",
     "MCP_TRANSPORT",
     "MCP_TOOLS_ALLOW",
@@ -62,6 +63,9 @@ _SERVER_ENV_KEYS = (
     "API_ACCESS_TOKEN",
     "MCP_HOST",
     "MCP_PORT",
+    "MCP_HTTP_MAX_BODY_BYTES",
+    "MCP_ALLOWED_HOSTS",
+    "MCP_ALLOWED_ORIGINS",
 )
 
 _load_counter = itertools.count()
@@ -80,6 +84,7 @@ def load_server(**env: str):
         "NPM_API_EMAIL": FAKE_EMAIL,
         "NPM_API_PASSWORD": FAKE_PASSWORD,
         "NPM_API_VERIFY_SSL": "",
+        "NPM_API_TIMEOUT_SECONDS": "",
         "MCP_META_TOOLS": "",
         "MCP_TRANSPORT": "",
         "MCP_TOOLS_ALLOW": "",
@@ -89,6 +94,9 @@ def load_server(**env: str):
         "API_ACCESS_TOKEN": FAKE_BEARER,
         "MCP_HOST": "127.0.0.1",
         "MCP_PORT": "",
+        "MCP_HTTP_MAX_BODY_BYTES": "",
+        "MCP_ALLOWED_HOSTS": "",
+        "MCP_ALLOWED_ORIGINS": "",
     }
     base.update(env)
     # NOTE: env stays pinned for the remainder of the test (the autouse
@@ -171,8 +179,8 @@ def _presets() -> dict:
                 "email": FAKE_EMAIL,
                 "roles": ["admin"],
                 "is_disabled": False,
-                # Secret-bearing field: issue #2 baseline asserts it is
-                # returned verbatim until redaction lands.
+                # Secret-bearing field: issue #2 redaction must mask the
+                # secret while preserving the non-sensitive auth type.
                 "auth": {"type": "password", "secret": "synthetic-user-secret"},
             },
             "2": {
@@ -241,7 +249,7 @@ def _presets() -> dict:
                 "name": "fake-acl",
                 "satisfy_any": False,
                 "pass_auth": False,
-                # Secret-bearing items: issue #2 redaction baseline.
+                # Secret-bearing items: issue #2 redaction masks the password.
                 "items": [{"id": 30, "username": "alice", "password": "synthetic-acl-password"}],
             },
         },

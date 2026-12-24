@@ -12,7 +12,8 @@ resources exist. API details: `docs/API-REFERENCE.md` §10 and §12.
 
 The raw API also exposes `GET /api/audit-log/{id}` (single entry),
 `GET /api/logs/sources` and `GET /api/logs/tail` (system/letsencrypt/host
-log tails with filtering), reachable through the generic GET tool.
+log tails with filtering). None has a dedicated tool yet (the generic `npm_get`
+raw tool was removed in issue #2); add typed tools if these become needed.
 
 ## Audit entry semantics
 

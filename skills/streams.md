@@ -17,7 +17,8 @@ Note the API path is `/api/nginx/streams`.
 | `npm_enable_stream` / `npm_disable_stream` | Toggle; not idempotent. |
 
 (If the server version predates the parity release, stream tools may be
-absent; the raw API is still reachable through the generic GET tool.)
+absent; there is no generic raw-API fallback anymore — the missing operation
+needs a dedicated typed tool.)
 
 ## Required vs optional (create)
 
