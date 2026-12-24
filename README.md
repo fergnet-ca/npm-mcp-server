@@ -184,12 +184,43 @@ path.
 ## CI / release
 
 `.github/workflows/build.yml` (self-hosted `homelab` runner, manual
-`workflow_dispatch`) builds the image, smoke-tests it (health, bearer
-rejection, MCP initialize + tools/list), pushes `ghcr.io/fergnet-ca/npm-mcp-server:<tag>`
-and `:latest`, and cuts the GitHub release via `scripts/build-release.sh`.
+`workflow_dispatch` or a pushed `20*.*.*` tag) runs a **test job first**: the
+full pytest regression suite below, in the runtime-pinned dependency set, inside
+`python:3.12-slim`. Only if it passes does the `build` job run
+`scripts/build-release.sh`, which builds the image, smoke-tests it (health,
+bearer rejection, MCP initialize + tools/list), pushes
+`ghcr.io/fergnet-ca/npm-mcp-server:<tag>` and `:latest`, and cuts the GitHub
+release. The image smoke checks remain a separate stage after the pytest gate.
 Design note: one image with the transport chosen at runtime was picked over
 separate stdio/http image variants; a variant-parameterized workflow is a
 trivial change if ever needed.
+
+## Tests
+
+Deterministic regression suite (issue #3): no live NPM, no secrets — every
+upstream call hits a fake NPM API (`tests/conftest.py::FakeNPM`) via
+`httpx.MockTransport` in-process or a stdlib HTTP server for the subprocess
+transport tests. Coverage: auth caching/refresh/concurrency, upstream errors
+and timeouts, payload construction, partial updates and empty-update
+rejection, input validation, secret-redaction baseline, read-only and
+allow/deny policies, typed AND meta modes (isolated module loads),
+`npm_discover`/`npm_call` (malformed args, denied/unknown tools, 53/53
+parity), streamable HTTP (health, missing/invalid bearer, initialize,
+session, tools/list/call, resources/list/read) and stdio, plus a golden
+contract snapshot (`tests/golden/contract.json`: tool count/names/
+descriptions/input-schema fingerprints + resource URIs for both modes) that
+later refactors diff against.
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/python -m pytest -q          # 92 tests, ~40s
+```
+
+Regenerate the golden snapshot after an approved contract change (then commit
+the diff): `UPDATE_GOLDEN=1 .venv/bin/python -m pytest tests/test_contract_golden.py`.
+Test deps live in `requirements-dev.txt`; the runtime image installs only
+`requirements.txt`.
 
 ## License
 

@@ -1,0 +1,639 @@
+{
+  "note": "Golden contract snapshot of the npm-mcp-server MCP surface. Regenerate with UPDATE_GOLDEN=1 after an approved change; test_contract_golden fails on drift.",
+  "typed": {
+    "tool_count": 53,
+    "tools": [
+      {
+        "name": "npm_auth_status",
+        "description": "Check current authentication status for the configured Nginx Proxy Manager credentials.",
+        "input_schema_sha256": "22137eae81d41cc796956abdac6c95fe99e9580bb936bb181e2bea7b76246a1c"
+      },
+      {
+        "name": "npm_config_status",
+        "description": "Check whether the Nginx Proxy Manager MCP server is configured and can authenticate using ~/.hermes/.env.",
+        "input_schema_sha256": "1089335ebe9595f6f5ff323d9752683ec41e346ae6dba08e1e977b8e31dab256"
+      },
+      {
+        "name": "npm_create_access_list",
+        "description": "Create a new access list with explicit access-list fields only.",
+        "input_schema_sha256": "ed75f9340df058f7e193b36ae5224a88a6c0dbe29dabc5af7b46561365c53243"
+      },
+      {
+        "name": "npm_create_certificate",
+        "description": "Create a new certificate with explicit certificate fields only.",
+        "input_schema_sha256": "19ba8fed413bec1b13dcc581a393addc4ce6e3f535b73af795fdbf4ec784cf24"
+      },
+      {
+        "name": "npm_create_dead_host",
+        "description": "Create a new 404/dead host with explicit dead-host fields only.",
+        "input_schema_sha256": "c38f0326c4df160e13f87644bf363a0893a69050a9e8fa407ff4bda3286941f8"
+      },
+      {
+        "name": "npm_create_proxy_host",
+        "description": "Create a new proxy host with explicit proxy-host fields only. certificate_id accepts 'new' to have NPM issue a quick Let's Encrypt certificate inline.",
+        "input_schema_sha256": "2d67d8a70fc2069148766b6e0c41af2bf55e0c05ed523e2abdbd252379a11070"
+      },
+      {
+        "name": "npm_create_redirection_host",
+        "description": "Create a new redirection host. forward_scheme, forward_http_code and forward_domain_name are required by the NPM API.",
+        "input_schema_sha256": "903a8b74f2fdda4fd10df450f7186e84955700837b85e59184b4369cdd3d6889"
+      },
+      {
+        "name": "npm_create_stream",
+        "description": "Create a TCP/UDP stream. incoming_port, forwarding_host and forwarding_port are required; tcp_forwarding defaults to true upstream.",
+        "input_schema_sha256": "bff28492de672c7c35291a1c50e289732300a583b14950bb0a57915d594ab272"
+      },
+      {
+        "name": "npm_create_user",
+        "description": "Create an NPM user. name, nickname and email are required; optionally roles, is_disabled, and an initial password via auth_secret (auth type 'password').",
+        "input_schema_sha256": "fad3d05ca551f2a54d9c004cbdcf418c23e5924ec750310861ff6135665d1c8b"
+      },
+      {
+        "name": "npm_delete_access_list",
+        "description": "Delete an access list by ID.",
+        "input_schema_sha256": "2e34e4cfcde1909c80a31641a0c1fa706c1ae867d1b562dbeb9e07b51efc9c8c"
+      },
+      {
+        "name": "npm_delete_certificate",
+        "description": "Delete a certificate by ID.",
+        "input_schema_sha256": "6e2343f7c2f80704d2f6616246e11b03b25c932f31624ba19578aaebc55976f1"
+      },
+      {
+        "name": "npm_delete_dead_host",
+        "description": "Delete a 404/dead host by ID.",
+        "input_schema_sha256": "878529fc8563bc039d7f5172026feac5ffb0dad29df5598a2f4f607866b829dd"
+      },
+      {
+        "name": "npm_delete_proxy_host",
+        "description": "Delete a proxy host by ID.",
+        "input_schema_sha256": "bc80869c3e4c3e654c39bbb69cd6a0823f42694d084c0225f56a3ed8a056050f"
+      },
+      {
+        "name": "npm_delete_redirection_host",
+        "description": "Delete a redirection host by ID.",
+        "input_schema_sha256": "6ff020e60017dca17adf07d825460367209ac0a08870bbb97609f5d67e56a703"
+      },
+      {
+        "name": "npm_delete_stream",
+        "description": "Delete a stream by ID.",
+        "input_schema_sha256": "d52bd7c10c924e1c4896a923fa0b5f65e5d47678252ed7bd1b1ade200a4bd5bb"
+      },
+      {
+        "name": "npm_delete_user",
+        "description": "Delete an NPM user by ID. Pass 'me' for the authenticated user.",
+        "input_schema_sha256": "47a8e4baaa68f253d04171577f96002d4d247b99d187465a4ee65287990a4e0e"
+      },
+      {
+        "name": "npm_disable_dead_host",
+        "description": "Disable a 404/dead host by ID. Not idempotent.",
+        "input_schema_sha256": "60425c9527fb93a0c5beba79a1660e711b1b57982c48af0636367f71b804ab3c"
+      },
+      {
+        "name": "npm_disable_proxy_host",
+        "description": "Disable a proxy host by ID. Not idempotent: disabling an already-disabled host errors upstream.",
+        "input_schema_sha256": "fffe8c186666e5e85ed42b8663627eaa2538ced9c4138d62a5ea73b831cf3bcb"
+      },
+      {
+        "name": "npm_disable_redirection_host",
+        "description": "Disable a redirection host by ID. Not idempotent.",
+        "input_schema_sha256": "608338fbf59e86729ec0d8573ffb5e18ea9eaee9144634d1e54a4b54bd08bde7"
+      },
+      {
+        "name": "npm_disable_stream",
+        "description": "Disable a stream by ID. Not idempotent.",
+        "input_schema_sha256": "f654be10d2365f7899536e72927ff4fd7b36af0e91127cc8f0e6877fe84920ec"
+      },
+      {
+        "name": "npm_enable_dead_host",
+        "description": "Enable a 404/dead host by ID. Not idempotent.",
+        "input_schema_sha256": "789f73906b2152c9dcb413cccf34003b94c038429493e6b7bf04a0ff685077bf"
+      },
+      {
+        "name": "npm_enable_proxy_host",
+        "description": "Enable a proxy host by ID. Not idempotent: enabling an already-enabled host errors upstream.",
+        "input_schema_sha256": "055244ddcce1e36aec0e8072039686b5afaa0ee0a42d733dbe25f66f89630267"
+      },
+      {
+        "name": "npm_enable_redirection_host",
+        "description": "Enable a redirection host by ID. Not idempotent.",
+        "input_schema_sha256": "ad748d4930599b75aa148e6696b5a92707bf9938676a69da6fbda553e81c2878"
+      },
+      {
+        "name": "npm_enable_stream",
+        "description": "Enable a stream by ID. Not idempotent.",
+        "input_schema_sha256": "0736da4353358345ad6443f02e3684f81b532e22426dd040ed97122bc63bad93"
+      },
+      {
+        "name": "npm_get",
+        "description": "Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.",
+        "input_schema_sha256": "d9a9cc91485aa6a9d3ecfd5b5170d4911ba9b197c6d7e8114829ab4ab725005d"
+      },
+      {
+        "name": "npm_get_access_list",
+        "description": "Get a specific access list by ID. Optional expand values include owner, items, clients, or proxy_hosts.",
+        "input_schema_sha256": "03c7dbd8ab40bf56e5724d27226bc4b56a53069053ef72da05095398e613c27c"
+      },
+      {
+        "name": "npm_get_audit_log",
+        "description": "Get the audit log. Optionally limit and offset the returned entries client-side.",
+        "input_schema_sha256": "3ea1c0b85a2eb49366b2c4e6afd93341b65a5fa467586db0887780891dff1200"
+      },
+      {
+        "name": "npm_get_certificate",
+        "description": "Get a specific SSL certificate by ID. Optional expand values include owner.",
+        "input_schema_sha256": "6b74ede284e47d6cdfe7e6a8d9a1d7abf4634d277b364e1e7c130aadb8f8dab3"
+      },
+      {
+        "name": "npm_get_dead_host",
+        "description": "Get a specific 404/dead host by ID.",
+        "input_schema_sha256": "e4a5fd2c61f789f193a4eb3ce1fe29630dfbbf0a4c5ee5e8406ba44bb30a0db6"
+      },
+      {
+        "name": "npm_get_hosts_report",
+        "description": "Get the hosts statistics report.",
+        "input_schema_sha256": "60494653971384fd26276557adac8937a39b041a392f76163974b5db2457629f"
+      },
+      {
+        "name": "npm_get_proxy_host",
+        "description": "Get a specific proxy host by ID.",
+        "input_schema_sha256": "3780048a9169261ff83af947772537cb45893ae44cf417f739b424a2eb7b9134"
+      },
+      {
+        "name": "npm_get_redirection_host",
+        "description": "Get a specific redirection host by ID.",
+        "input_schema_sha256": "1acf2c38414d6bcbbfc2cb16d207b0e40f7f6e56772f0f0014260f1f82daf5d2"
+      },
+      {
+        "name": "npm_get_setting",
+        "description": "Get one global NPM setting by ID, e.g. 'default-site'.",
+        "input_schema_sha256": "2b7b168eeab0d5d59e53d98f4e0617b00407d7fd6515d6f4e1c106934ce1f4f2"
+      },
+      {
+        "name": "npm_get_stream",
+        "description": "Get a specific stream by ID.",
+        "input_schema_sha256": "2138a16313470161813169351c07232960d5abad987c8e8c84da900fcc57aa41"
+      },
+      {
+        "name": "npm_get_user",
+        "description": "Get an NPM user by ID. Pass 'me' for the authenticated user.",
+        "input_schema_sha256": "9cb23f49b46256c4f8fd13d8d97048e85ae03ad7cca3876efdd45b6c9e19f4a5"
+      },
+      {
+        "name": "npm_list_access_lists",
+        "description": "List access lists. Optional expand values include owner, items, clients, or proxy_hosts.",
+        "input_schema_sha256": "ea335a10e87ce027fe32b3490893c6f2d94c96134e751720a8ba8b2e6b752fe4"
+      },
+      {
+        "name": "npm_list_certificates",
+        "description": "List SSL certificates. Optional expand values include owner.",
+        "input_schema_sha256": "5d1aa61d7cd4036cea827a8dcbbc19a0b1698e6456bb21b12ba55ac6d8bcee32"
+      },
+      {
+        "name": "npm_list_dead_hosts",
+        "description": "List all 404/dead hosts. Optional expand values include owner or certificate.",
+        "input_schema_sha256": "244a5543452c53399dd4adbe3ae1e36e627dd68102c67ea603a3cb40bf0be8cb"
+      },
+      {
+        "name": "npm_list_dns_providers",
+        "description": "List DNS providers available for Let's Encrypt DNS challenges, with their required credential fields.",
+        "input_schema_sha256": "9e9e8f927cf0889f2ba639eb8cdced66e5324b4cddcac8ce0adbfe9224e15b89"
+      },
+      {
+        "name": "npm_list_proxy_hosts",
+        "description": "List all proxy hosts. Optional expand values include owner, certificate, or access_list.",
+        "input_schema_sha256": "ea766f8c4f0eae28089a9275275d60796d0e29818aabeaf1838f2fd1ca71d546"
+      },
+      {
+        "name": "npm_list_redirection_hosts",
+        "description": "List all redirection hosts. Optional expand values include owner or certificate.",
+        "input_schema_sha256": "fa93c7ab1d46d16f71ab6c4ec4d6eede1c46e2111cd02d302202239e36206a5a"
+      },
+      {
+        "name": "npm_list_settings",
+        "description": "List global NPM settings. NPM mounts settings at the top-level /api/settings (not under /nginx); upstream exposes a single 'default-site' setting.",
+        "input_schema_sha256": "3d955b38a48f89ed6024fe675435789d2e618d811ef278bb65b6ab71db5bc842"
+      },
+      {
+        "name": "npm_list_streams",
+        "description": "List TCP/UDP streams. Optional expand values include owner.",
+        "input_schema_sha256": "5fc6c822849a8f35e7c7a9e6ace0ef5b6aa8f187de9cae00ad496a9e5992d72a"
+      },
+      {
+        "name": "npm_list_users",
+        "description": "List NPM users.",
+        "input_schema_sha256": "04ae65d21aa3120eb768383733649d5e83d92831ed52e955b218869f1eeef74a"
+      },
+      {
+        "name": "npm_renew_certificate",
+        "description": "Renew a certificate by ID.",
+        "input_schema_sha256": "1f5b04915645a5599a34d59b526811801a60344541cbe488e0b14cfabe79f386"
+      },
+      {
+        "name": "npm_test_http_challenge",
+        "description": "Test HTTP (ACME) challenge reachability for the given domains. Read-only check; changes nothing.",
+        "input_schema_sha256": "257c20e181a0c54a47629c6c06b781cd5b42e2f8861ca813f671af6c12c667ca"
+      },
+      {
+        "name": "npm_update_access_list",
+        "description": "Update an access list by ID with explicit access-list fields only. items/clients replace the whole set; satisfy_any/pass_auth only apply when name is present in the same request.",
+        "input_schema_sha256": "a2150f14a7ec52a8ddb6ae8c16e8f03385eea4df04761d1920c3289bfd85f175"
+      },
+      {
+        "name": "npm_update_dead_host",
+        "description": "Update an existing 404/dead host by ID with explicit dead-host fields only. Unspecified fields are preserved.",
+        "input_schema_sha256": "28b655de7ba8bc353b19db5bb03401df76ba8e7d2204da230f0822d28592309b"
+      },
+      {
+        "name": "npm_update_proxy_host",
+        "description": "Update an existing proxy host by ID with explicit proxy-host fields only. Unspecified fields are preserved (locations replaces the whole set).",
+        "input_schema_sha256": "7aa37c2552bea59408ed904de3e9250316b6f26b3fd10640103618056bce7fb4"
+      },
+      {
+        "name": "npm_update_redirection_host",
+        "description": "Update an existing redirection host by ID with explicit fields only. Unspecified fields are preserved.",
+        "input_schema_sha256": "2edf11200378f61c5308b993b9f87f5afd56a7e0898c13e98157360e5f0d83a8"
+      },
+      {
+        "name": "npm_update_setting",
+        "description": "Update a global setting (default 'default-site'). value: congratulations|404|444|redirect|html; redirect_domain for value=redirect; html for value=html. Unspecified fields are preserved.",
+        "input_schema_sha256": "7565de433e0b6f871c0b2c8aaefcd331e4a410fc3652e72b96b6fdb757057945"
+      },
+      {
+        "name": "npm_update_stream",
+        "description": "Update a stream by ID with explicit fields only. Unspecified fields are preserved.",
+        "input_schema_sha256": "38f6c8138ff0a593797843fa0e0c8091631bc98207a4dafce7b5ba67d07b2934"
+      },
+      {
+        "name": "npm_update_user",
+        "description": "Update an NPM user by ID ('me' allowed) with explicit fields only: name, nickname, email, roles, is_disabled. Unspecified fields are preserved.",
+        "input_schema_sha256": "6d482898d714037c335432fb95a7f88ab0116d052a8c07fadf1d707f95b784b0"
+      }
+    ],
+    "resource_count": 8,
+    "resources": [
+      {
+        "uri": "skill://access-lists",
+        "name": "access-lists",
+        "description_sha256": "a63d5530b583457a85a759da0d960ba59e49816e3b39b8a8355287ac01d9745b"
+      },
+      {
+        "uri": "skill://audit-logs",
+        "name": "audit-logs",
+        "description_sha256": "a478119adea016fc5f5d3aed1d9a55249993eae731825b21403ff26b34634adb"
+      },
+      {
+        "uri": "skill://certificates",
+        "name": "certificates",
+        "description_sha256": "357cac41780db099d19ac3c2401620a531ed8ddfaef32c4e64587e09f98c7d04"
+      },
+      {
+        "uri": "skill://index",
+        "name": "index",
+        "description_sha256": "eb19a87cd8caa758c50f462fcd04bf464f0326349d7681155e5d27254f5c551e"
+      },
+      {
+        "uri": "skill://proxy-hosts",
+        "name": "proxy-hosts",
+        "description_sha256": "8c1e9c7bac43b1fcc2cd891c332b52a0d0e3be526462e856b71aadd0869ee7a8"
+      },
+      {
+        "uri": "skill://settings",
+        "name": "settings",
+        "description_sha256": "c02095eb8cb8da6c517fca3e5d1ffb70c0e6bb5683fba05da159a35b780c806d"
+      },
+      {
+        "uri": "skill://streams",
+        "name": "streams",
+        "description_sha256": "86438be5a17938e39e35b5d462db3a5c1b27b2d07807c1b9d1cf73ba933ba19f"
+      },
+      {
+        "uri": "skill://users",
+        "name": "users",
+        "description_sha256": "8b01d7c541c18d8a0a892f5cf26d94396e123aff079001bbfe7613907a250e17"
+      }
+    ]
+  },
+  "meta": {
+    "tool_count": 55,
+    "tools": [
+      {
+        "name": "npm_auth_status",
+        "description": "Check current authentication status for the configured Nginx Proxy Manager credentials.",
+        "input_schema_sha256": "22137eae81d41cc796956abdac6c95fe99e9580bb936bb181e2bea7b76246a1c"
+      },
+      {
+        "name": "npm_call",
+        "description": "Run a registered NPM tool by name. Args are validated against the tool's input schema (see npm_discover) before dispatch; unknown tool names return close matches.",
+        "input_schema_sha256": "b42bbdd10e16574306edd642c9ee32b8b61ade72ae7886abe501ec9a7efad904"
+      },
+      {
+        "name": "npm_config_status",
+        "description": "Check whether the Nginx Proxy Manager MCP server is configured and can authenticate using ~/.hermes/.env.",
+        "input_schema_sha256": "1089335ebe9595f6f5ff323d9752683ec41e346ae6dba08e1e977b8e31dab256"
+      },
+      {
+        "name": "npm_create_access_list",
+        "description": "Create a new access list with explicit access-list fields only.",
+        "input_schema_sha256": "ed75f9340df058f7e193b36ae5224a88a6c0dbe29dabc5af7b46561365c53243"
+      },
+      {
+        "name": "npm_create_certificate",
+        "description": "Create a new certificate with explicit certificate fields only.",
+        "input_schema_sha256": "19ba8fed413bec1b13dcc581a393addc4ce6e3f535b73af795fdbf4ec784cf24"
+      },
+      {
+        "name": "npm_create_dead_host",
+        "description": "Create a new 404/dead host with explicit dead-host fields only.",
+        "input_schema_sha256": "c38f0326c4df160e13f87644bf363a0893a69050a9e8fa407ff4bda3286941f8"
+      },
+      {
+        "name": "npm_create_proxy_host",
+        "description": "Create a new proxy host with explicit proxy-host fields only. certificate_id accepts 'new' to have NPM issue a quick Let's Encrypt certificate inline.",
+        "input_schema_sha256": "2d67d8a70fc2069148766b6e0c41af2bf55e0c05ed523e2abdbd252379a11070"
+      },
+      {
+        "name": "npm_create_redirection_host",
+        "description": "Create a new redirection host. forward_scheme, forward_http_code and forward_domain_name are required by the NPM API.",
+        "input_schema_sha256": "903a8b74f2fdda4fd10df450f7186e84955700837b85e59184b4369cdd3d6889"
+      },
+      {
+        "name": "npm_create_stream",
+        "description": "Create a TCP/UDP stream. incoming_port, forwarding_host and forwarding_port are required; tcp_forwarding defaults to true upstream.",
+        "input_schema_sha256": "bff28492de672c7c35291a1c50e289732300a583b14950bb0a57915d594ab272"
+      },
+      {
+        "name": "npm_create_user",
+        "description": "Create an NPM user. name, nickname and email are required; optionally roles, is_disabled, and an initial password via auth_secret (auth type 'password').",
+        "input_schema_sha256": "fad3d05ca551f2a54d9c004cbdcf418c23e5924ec750310861ff6135665d1c8b"
+      },
+      {
+        "name": "npm_delete_access_list",
+        "description": "Delete an access list by ID.",
+        "input_schema_sha256": "2e34e4cfcde1909c80a31641a0c1fa706c1ae867d1b562dbeb9e07b51efc9c8c"
+      },
+      {
+        "name": "npm_delete_certificate",
+        "description": "Delete a certificate by ID.",
+        "input_schema_sha256": "6e2343f7c2f80704d2f6616246e11b03b25c932f31624ba19578aaebc55976f1"
+      },
+      {
+        "name": "npm_delete_dead_host",
+        "description": "Delete a 404/dead host by ID.",
+        "input_schema_sha256": "878529fc8563bc039d7f5172026feac5ffb0dad29df5598a2f4f607866b829dd"
+      },
+      {
+        "name": "npm_delete_proxy_host",
+        "description": "Delete a proxy host by ID.",
+        "input_schema_sha256": "bc80869c3e4c3e654c39bbb69cd6a0823f42694d084c0225f56a3ed8a056050f"
+      },
+      {
+        "name": "npm_delete_redirection_host",
+        "description": "Delete a redirection host by ID.",
+        "input_schema_sha256": "6ff020e60017dca17adf07d825460367209ac0a08870bbb97609f5d67e56a703"
+      },
+      {
+        "name": "npm_delete_stream",
+        "description": "Delete a stream by ID.",
+        "input_schema_sha256": "d52bd7c10c924e1c4896a923fa0b5f65e5d47678252ed7bd1b1ade200a4bd5bb"
+      },
+      {
+        "name": "npm_delete_user",
+        "description": "Delete an NPM user by ID. Pass 'me' for the authenticated user.",
+        "input_schema_sha256": "47a8e4baaa68f253d04171577f96002d4d247b99d187465a4ee65287990a4e0e"
+      },
+      {
+        "name": "npm_disable_dead_host",
+        "description": "Disable a 404/dead host by ID. Not idempotent.",
+        "input_schema_sha256": "60425c9527fb93a0c5beba79a1660e711b1b57982c48af0636367f71b804ab3c"
+      },
+      {
+        "name": "npm_disable_proxy_host",
+        "description": "Disable a proxy host by ID. Not idempotent: disabling an already-disabled host errors upstream.",
+        "input_schema_sha256": "fffe8c186666e5e85ed42b8663627eaa2538ced9c4138d62a5ea73b831cf3bcb"
+      },
+      {
+        "name": "npm_disable_redirection_host",
+        "description": "Disable a redirection host by ID. Not idempotent.",
+        "input_schema_sha256": "608338fbf59e86729ec0d8573ffb5e18ea9eaee9144634d1e54a4b54bd08bde7"
+      },
+      {
+        "name": "npm_disable_stream",
+        "description": "Disable a stream by ID. Not idempotent.",
+        "input_schema_sha256": "f654be10d2365f7899536e72927ff4fd7b36af0e91127cc8f0e6877fe84920ec"
+      },
+      {
+        "name": "npm_discover",
+        "description": "Search the NPM tool catalog by keyword. Returns matching tool names, descriptions and compact input schemas. Invoke a tool with npm_call(tool=<name>, args=<arguments>). Works without any NPM credentials configured (schema lookup only).",
+        "input_schema_sha256": "7f50a8439cb2fdc9236cabae645c0160c9cc8737958fcce2f5616d54f64883c2"
+      },
+      {
+        "name": "npm_enable_dead_host",
+        "description": "Enable a 404/dead host by ID. Not idempotent.",
+        "input_schema_sha256": "789f73906b2152c9dcb413cccf34003b94c038429493e6b7bf04a0ff685077bf"
+      },
+      {
+        "name": "npm_enable_proxy_host",
+        "description": "Enable a proxy host by ID. Not idempotent: enabling an already-enabled host errors upstream.",
+        "input_schema_sha256": "055244ddcce1e36aec0e8072039686b5afaa0ee0a42d733dbe25f66f89630267"
+      },
+      {
+        "name": "npm_enable_redirection_host",
+        "description": "Enable a redirection host by ID. Not idempotent.",
+        "input_schema_sha256": "ad748d4930599b75aa148e6696b5a92707bf9938676a69da6fbda553e81c2878"
+      },
+      {
+        "name": "npm_enable_stream",
+        "description": "Enable a stream by ID. Not idempotent.",
+        "input_schema_sha256": "0736da4353358345ad6443f02e3684f81b532e22426dd040ed97122bc63bad93"
+      },
+      {
+        "name": "npm_get",
+        "description": "Make a raw GET request to a Nginx Proxy Manager API path under /api, for example /nginx/proxy-hosts or /audit-log.",
+        "input_schema_sha256": "d9a9cc91485aa6a9d3ecfd5b5170d4911ba9b197c6d7e8114829ab4ab725005d"
+      },
+      {
+        "name": "npm_get_access_list",
+        "description": "Get a specific access list by ID. Optional expand values include owner, items, clients, or proxy_hosts.",
+        "input_schema_sha256": "03c7dbd8ab40bf56e5724d27226bc4b56a53069053ef72da05095398e613c27c"
+      },
+      {
+        "name": "npm_get_audit_log",
+        "description": "Get the audit log. Optionally limit and offset the returned entries client-side.",
+        "input_schema_sha256": "3ea1c0b85a2eb49366b2c4e6afd93341b65a5fa467586db0887780891dff1200"
+      },
+      {
+        "name": "npm_get_certificate",
+        "description": "Get a specific SSL certificate by ID. Optional expand values include owner.",
+        "input_schema_sha256": "6b74ede284e47d6cdfe7e6a8d9a1d7abf4634d277b364e1e7c130aadb8f8dab3"
+      },
+      {
+        "name": "npm_get_dead_host",
+        "description": "Get a specific 404/dead host by ID.",
+        "input_schema_sha256": "e4a5fd2c61f789f193a4eb3ce1fe29630dfbbf0a4c5ee5e8406ba44bb30a0db6"
+      },
+      {
+        "name": "npm_get_hosts_report",
+        "description": "Get the hosts statistics report.",
+        "input_schema_sha256": "60494653971384fd26276557adac8937a39b041a392f76163974b5db2457629f"
+      },
+      {
+        "name": "npm_get_proxy_host",
+        "description": "Get a specific proxy host by ID.",
+        "input_schema_sha256": "3780048a9169261ff83af947772537cb45893ae44cf417f739b424a2eb7b9134"
+      },
+      {
+        "name": "npm_get_redirection_host",
+        "description": "Get a specific redirection host by ID.",
+        "input_schema_sha256": "1acf2c38414d6bcbbfc2cb16d207b0e40f7f6e56772f0f0014260f1f82daf5d2"
+      },
+      {
+        "name": "npm_get_setting",
+        "description": "Get one global NPM setting by ID, e.g. 'default-site'.",
+        "input_schema_sha256": "2b7b168eeab0d5d59e53d98f4e0617b00407d7fd6515d6f4e1c106934ce1f4f2"
+      },
+      {
+        "name": "npm_get_stream",
+        "description": "Get a specific stream by ID.",
+        "input_schema_sha256": "2138a16313470161813169351c07232960d5abad987c8e8c84da900fcc57aa41"
+      },
+      {
+        "name": "npm_get_user",
+        "description": "Get an NPM user by ID. Pass 'me' for the authenticated user.",
+        "input_schema_sha256": "9cb23f49b46256c4f8fd13d8d97048e85ae03ad7cca3876efdd45b6c9e19f4a5"
+      },
+      {
+        "name": "npm_list_access_lists",
+        "description": "List access lists. Optional expand values include owner, items, clients, or proxy_hosts.",
+        "input_schema_sha256": "ea335a10e87ce027fe32b3490893c6f2d94c96134e751720a8ba8b2e6b752fe4"
+      },
+      {
+        "name": "npm_list_certificates",
+        "description": "List SSL certificates. Optional expand values include owner.",
+        "input_schema_sha256": "5d1aa61d7cd4036cea827a8dcbbc19a0b1698e6456bb21b12ba55ac6d8bcee32"
+      },
+      {
+        "name": "npm_list_dead_hosts",
+        "description": "List all 404/dead hosts. Optional expand values include owner or certificate.",
+        "input_schema_sha256": "244a5543452c53399dd4adbe3ae1e36e627dd68102c67ea603a3cb40bf0be8cb"
+      },
+      {
+        "name": "npm_list_dns_providers",
+        "description": "List DNS providers available for Let's Encrypt DNS challenges, with their required credential fields.",
+        "input_schema_sha256": "9e9e8f927cf0889f2ba639eb8cdced66e5324b4cddcac8ce0adbfe9224e15b89"
+      },
+      {
+        "name": "npm_list_proxy_hosts",
+        "description": "List all proxy hosts. Optional expand values include owner, certificate, or access_list.",
+        "input_schema_sha256": "ea766f8c4f0eae28089a9275275d60796d0e29818aabeaf1838f2fd1ca71d546"
+      },
+      {
+        "name": "npm_list_redirection_hosts",
+        "description": "List all redirection hosts. Optional expand values include owner or certificate.",
+        "input_schema_sha256": "fa93c7ab1d46d16f71ab6c4ec4d6eede1c46e2111cd02d302202239e36206a5a"
+      },
+      {
+        "name": "npm_list_settings",
+        "description": "List global NPM settings. NPM mounts settings at the top-level /api/settings (not under /nginx); upstream exposes a single 'default-site' setting.",
+        "input_schema_sha256": "3d955b38a48f89ed6024fe675435789d2e618d811ef278bb65b6ab71db5bc842"
+      },
+      {
+        "name": "npm_list_streams",
+        "description": "List TCP/UDP streams. Optional expand values include owner.",
+        "input_schema_sha256": "5fc6c822849a8f35e7c7a9e6ace0ef5b6aa8f187de9cae00ad496a9e5992d72a"
+      },
+      {
+        "name": "npm_list_users",
+        "description": "List NPM users.",
+        "input_schema_sha256": "04ae65d21aa3120eb768383733649d5e83d92831ed52e955b218869f1eeef74a"
+      },
+      {
+        "name": "npm_renew_certificate",
+        "description": "Renew a certificate by ID.",
+        "input_schema_sha256": "1f5b04915645a5599a34d59b526811801a60344541cbe488e0b14cfabe79f386"
+      },
+      {
+        "name": "npm_test_http_challenge",
+        "description": "Test HTTP (ACME) challenge reachability for the given domains. Read-only check; changes nothing.",
+        "input_schema_sha256": "257c20e181a0c54a47629c6c06b781cd5b42e2f8861ca813f671af6c12c667ca"
+      },
+      {
+        "name": "npm_update_access_list",
+        "description": "Update an access list by ID with explicit access-list fields only. items/clients replace the whole set; satisfy_any/pass_auth only apply when name is present in the same request.",
+        "input_schema_sha256": "a2150f14a7ec52a8ddb6ae8c16e8f03385eea4df04761d1920c3289bfd85f175"
+      },
+      {
+        "name": "npm_update_dead_host",
+        "description": "Update an existing 404/dead host by ID with explicit dead-host fields only. Unspecified fields are preserved.",
+        "input_schema_sha256": "28b655de7ba8bc353b19db5bb03401df76ba8e7d2204da230f0822d28592309b"
+      },
+      {
+        "name": "npm_update_proxy_host",
+        "description": "Update an existing proxy host by ID with explicit proxy-host fields only. Unspecified fields are preserved (locations replaces the whole set).",
+        "input_schema_sha256": "7aa37c2552bea59408ed904de3e9250316b6f26b3fd10640103618056bce7fb4"
+      },
+      {
+        "name": "npm_update_redirection_host",
+        "description": "Update an existing redirection host by ID with explicit fields only. Unspecified fields are preserved.",
+        "input_schema_sha256": "2edf11200378f61c5308b993b9f87f5afd56a7e0898c13e98157360e5f0d83a8"
+      },
+      {
+        "name": "npm_update_setting",
+        "description": "Update a global setting (default 'default-site'). value: congratulations|404|444|redirect|html; redirect_domain for value=redirect; html for value=html. Unspecified fields are preserved.",
+        "input_schema_sha256": "7565de433e0b6f871c0b2c8aaefcd331e4a410fc3652e72b96b6fdb757057945"
+      },
+      {
+        "name": "npm_update_stream",
+        "description": "Update a stream by ID with explicit fields only. Unspecified fields are preserved.",
+        "input_schema_sha256": "38f6c8138ff0a593797843fa0e0c8091631bc98207a4dafce7b5ba67d07b2934"
+      },
+      {
+        "name": "npm_update_user",
+        "description": "Update an NPM user by ID ('me' allowed) with explicit fields only: name, nickname, email, roles, is_disabled. Unspecified fields are preserved.",
+        "input_schema_sha256": "6d482898d714037c335432fb95a7f88ab0116d052a8c07fadf1d707f95b784b0"
+      }
+    ],
+    "resource_count": 8,
+    "resources": [
+      {
+        "uri": "skill://access-lists",
+        "name": "access-lists",
+        "description_sha256": "a63d5530b583457a85a759da0d960ba59e49816e3b39b8a8355287ac01d9745b"
+      },
+      {
+        "uri": "skill://audit-logs",
+        "name": "audit-logs",
+        "description_sha256": "a478119adea016fc5f5d3aed1d9a55249993eae731825b21403ff26b34634adb"
+      },
+      {
+        "uri": "skill://certificates",
+        "name": "certificates",
+        "description_sha256": "357cac41780db099d19ac3c2401620a531ed8ddfaef32c4e64587e09f98c7d04"
+      },
+      {
+        "uri": "skill://index",
+        "name": "index",
+        "description_sha256": "eb19a87cd8caa758c50f462fcd04bf464f0326349d7681155e5d27254f5c551e"
+      },
+      {
+        "uri": "skill://proxy-hosts",
+        "name": "proxy-hosts",
+        "description_sha256": "8c1e9c7bac43b1fcc2cd891c332b52a0d0e3be526462e856b71aadd0869ee7a8"
+      },
+      {
+        "uri": "skill://settings",
+        "name": "settings",
+        "description_sha256": "c02095eb8cb8da6c517fca3e5d1ffb70c0e6bb5683fba05da159a35b780c806d"
+      },
+      {
+        "uri": "skill://streams",
+        "name": "streams",
+        "description_sha256": "86438be5a17938e39e35b5d462db3a5c1b27b2d07807c1b9d1cf73ba933ba19f"
+      },
+      {
+        "uri": "skill://users",
+        "name": "users",
+        "description_sha256": "8b01d7c541c18d8a0a892f5cf26d94396e123aff079001bbfe7613907a250e17"
+      }
+    ]
+  }
+}

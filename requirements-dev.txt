@@ -1,0 +1,4 @@
+# Test-only dependencies (issue #3). The runtime image installs
+# requirements.txt only; CI installs this file for the pytest stage.
+# uvicorn/starlette arrive transitively via mcp==2.0.0 (HTTP transport).
+pytest==9.2.0
