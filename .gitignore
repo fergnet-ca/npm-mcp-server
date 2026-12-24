@@ -3,3 +3,6 @@ __pycache__/
 .venv/
 venv/
 .env
+
+npm-mcp.env
+.env.*
