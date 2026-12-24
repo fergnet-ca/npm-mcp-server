@@ -20,8 +20,12 @@ Tool policy (any transport):
 - ``MCP_META_TOOLS=true``: expose a collapsed two-tool surface
   (``npm_discover`` + ``npm_call``) instead of the typed tools, for clients
   that load every tool schema into context. Default false: typed tools as
-  usual (``MCP_TOOLS_ALLOW``/``MCP_TOOLS_DENY`` then filter the typed names;
-  in meta mode they filter the two meta-tool names).
+  usual. ``MCP_TOOLS_ALLOW``/``MCP_TOOLS_DENY`` filter registered tool names
+  in both modes; in meta mode the catalogued names are policy-eligible too:
+  excluded tools are hidden from ``npm_discover`` and rejected by
+  ``npm_call`` with a ``tool_not_allowed`` error. The two meta-tool names
+  stay registered under an allow list of catalogued names (only an explicit
+  deny excludes them).
 
 Upstream TLS: ``NPM_API_VERIFY_SSL=false`` disables certificate verification
 for self-signed/local NPM instances (verification is on by default).
@@ -255,6 +259,15 @@ def _tool_guard(func: Callable[P, R]) -> Callable[P, Any]:
 # server exactly as the old @mcp.tool decorators did.
 _TOOL_REGISTRY: dict[str, dict[str, Any]] = {}
 
+# Names excluded by MCP_TOOLS_ALLOW/MCP_TOOLS_DENY (filled by
+# _apply_tool_policy at startup). In meta mode npm_discover hides them and
+# npm_call rejects them with a tool_not_allowed error.
+_POLICY_EXCLUDED: set[str] = set()
+
+# The two meta-tool names: they stay registered under an allow list of
+# catalogued names; only an explicit deny can exclude them.
+_META_TOOL_NAMES = ("npm_discover", "npm_call")
+
 
 def tool(description: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Register an NPM handler, typed or meta.
@@ -295,6 +308,8 @@ def _register_meta_tools() -> None:
         needle = (query or "").strip().lower()
         matches: list[dict[str, Any]] = []
         for name in sorted(_TOOL_REGISTRY):
+            if name in _POLICY_EXCLUDED:
+                continue
             entry = _TOOL_REGISTRY[name]
             description = entry["tool"].description
             if needle and needle not in name.lower() and needle not in description.lower():
@@ -332,6 +347,12 @@ def _register_meta_tools() -> None:
                 error_type="unknown_tool",
                 close_matches=close,
                 known_tool_count=len(_TOOL_REGISTRY),
+            )
+        if name in _POLICY_EXCLUDED:
+            return _tool_error(
+                f"Tool '{name}' is excluded by the current MCP_TOOLS_ALLOW/MCP_TOOLS_DENY policy.",
+                error_type="tool_not_allowed",
+                tool=name,
             )
         if args is None:
             args = {}
@@ -1711,13 +1732,24 @@ if _META_TOOLS:
     _register_meta_tools()
 
 
+def _policy_excludes(name: str, allow: set[str] | None, deny: set[str] | None) -> bool:
+    if deny is not None and name in deny:
+        return True
+    if allow is not None and name not in allow and name not in _META_TOOL_NAMES:
+        return True
+    return False
+
+
 def _apply_tool_policy(allow: set[str] | None, deny: set[str] | None) -> None:
     # mcp SDK 2.0 internal registry; stable across 2.x.
     registry = mcp._tool_manager._tools
     names = set(registry)
+    # Meta mode: catalogued names are policy-eligible too, so the
+    # "not registered" warning must consider them as known names.
+    known = names | set(_TOOL_REGISTRY)
     for label, entries in (("MCP_TOOLS_ALLOW", allow), ("MCP_TOOLS_DENY", deny)):
         if entries:
-            unknown = entries - names
+            unknown = entries - known
             if unknown:
                 print(
                     f"[{APP_NAME} mcp] warning: {label} names not registered as tools: {', '.join(sorted(unknown))}",
@@ -1725,8 +1757,12 @@ def _apply_tool_policy(allow: set[str] | None, deny: set[str] | None) -> None:
                 )
     removed: list[str] = []
     for name in sorted(names):
-        if (allow is not None and name not in allow) or (deny is not None and name in deny):
+        if _policy_excludes(name, allow, deny):
             del registry[name]
+            removed.append(name)
+    for name in sorted(_TOOL_REGISTRY):
+        if _policy_excludes(name, allow, deny):
+            _POLICY_EXCLUDED.add(name)
             removed.append(name)
     if removed:
         shown = ", ".join(removed[:10]) + (" ..." if len(removed) > 10 else "")

@@ -153,8 +153,11 @@ two meta-tool schemas plus on-demand discovery are not. Clients with their own
 deferral/loading mechanisms (e.g. Hermes Agent) don't need this mode — the
 typed surface is cheaper for them to use directly.
 
-`MCP_TOOLS_ALLOW` / `MCP_TOOLS_DENY` still apply, but in meta mode they filter
-the two meta-tool names (`npm_discover`, `npm_call`), not the catalogued tools.
+`MCP_TOOLS_ALLOW` / `MCP_TOOLS_DENY` apply to the full catalog in meta mode:
+policy-excluded tools are hidden from `npm_discover` results and rejected by
+`npm_call` with a structured `tool_not_allowed` error. An allow list of
+catalogued tool names keeps the two meta-tools registered (they are only
+excluded when named explicitly in `MCP_TOOLS_DENY`).
 
 ```bash
 MCP_META_TOOLS=true python server.py
