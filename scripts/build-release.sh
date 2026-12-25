@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Build, smoke-test, publish, and release the npm-mcp-server image.
-# Mirrors the ssh-mcp-docker build conventions: self-hosted homelab runner,
-# GHCR login via a scoped DOCKER_CONFIG, trap-based cleanup, push version + latest.
+# GHCR login, isolated Docker credentials, cleanup, and versioned releases.
 set -Eeuo pipefail
 umask 077
 : "${GHCR_TOKEN:?}" "${GITHUB_REPOSITORY:?}" "${RUNNER_TEMP:?}" "${RELEASE_TAG:?}"
@@ -20,7 +19,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR:-clsferguson}" --password-stdin
+printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR:?GITHUB_ACTOR is required}" --password-stdin
 unset GHCR_TOKEN
 
 target="$image:$version"
@@ -32,7 +31,7 @@ docker build --pull --platform linux/amd64 \
 
 # --- smoke tests: HTTP transport, bearer rejection, MCP initialize + tools/list
 # Checks run inside the container (docker exec + python, --network none) so the
-# runner needs no host-side curl or published ports (ssh-mcp-docker convention).
+# runner needs no host-side curl or published ports.
 smoke="npm-mcp-ci-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
 smoke_tok="$(openssl rand -hex 32)"
 docker run -d --name "$smoke" --network none \
