@@ -10,17 +10,15 @@ on:
     tags:
       - '20*.*.*'
 
-permissions:
-  contents: write
-  packages: write
-
 concurrency:
   group: npm-mcp-build
   cancel-in-progress: false
 
 jobs:
   test:
-    runs-on: [self-hosted, linux, x64, homelab]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -47,7 +45,10 @@ jobs:
           docker run --rm npm-mcp-test
   build:
     needs: test
-    runs-on: [self-hosted, linux, x64, homelab]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
     timeout-minutes: 30
     steps:
       - name: Check out
