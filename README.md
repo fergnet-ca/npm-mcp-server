@@ -375,6 +375,42 @@ quirk worth knowing: NPM mounts the settings API at the top level
 (`/api/settings`), not under `/nginx` — the settings tools target that
 path.
 
+## Architecture
+
+The server is a Python package, `npm_mcp/`, with `server.py` kept as the
+backwards-compatible entrypoint (issue #7). Both stdio and HTTP modes, every
+environment variable, tool name, schema, resource URI and result shape are
+unchanged by the split; the golden contract suite (`tests/test_contract_golden.py`)
+pins them.
+
+| Module | Responsibility |
+| --- | --- |
+| `config.py` | Constants and environment parsing (timeouts, body limits, tool-policy env readers) |
+| `types.py` | Shared `Literal`/typing aliases used by tool signatures |
+| `annotations.py` | Issue #1 `TOOL_ANNOTATIONS` catalogue + issue #5 write-tool snapshot |
+| `redaction.py` | Issue #2 recursive secret redaction chokepoints |
+| `validation.py` | Pure payload builders/validators for every NPM domain |
+| `state.py` | Per-build mutable `ServerState` (client, token cache, policy sets) |
+| `client.py` | httpx client, issue #8 token cache, `_request` retry/error pipeline |
+| `registry.py` | Tool decorator/guard, meta dispatch (`npm_discover`/`npm_call`), issue #4 policy |
+| `tools.py` | The 52 typed handlers (`register_tools` factory) |
+| `resources.py` | `skill://` MCP resources from `skills/*.md` |
+| `http.py` | Issue #6 middleware: bearer gate, `/health`, body limit, transport security |
+| `app.py` | `build_app()` — assembles one server build (state, MCPServer, tools, resources) |
+
+Dependency rule: pure modules import nothing stateful; stateful modules take
+the caller's `ServerState` explicitly; `server.py` wires one build per import
+and re-exports the legacy module-level names (a module-class shim forwards the
+legacy mutable globals onto the per-build state). Nothing imports `server.py`,
+so there are no circular imports.
+
+**Adding a tool:** write the handler in `npm_mcp/tools.py` inside
+`register_tools` with the `@tool(description=...)` decorator (it applies the
+issue #5 guard and issue #1 annotations), add its `TOOL_ANNOTATIONS` entry in
+`npm_mcp/annotations.py` (import-time fail-fast if missing), use the shared
+`validation.py` builders for payloads, and regenerate the golden snapshot with
+`UPDATE_GOLDEN=1` if the contract intentionally changed.
+
 ## CI / release
 
 `.github/workflows/build.yml` (self-hosted `homelab` runner, manual
