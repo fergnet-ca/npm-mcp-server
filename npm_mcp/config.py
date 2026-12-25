@@ -13,7 +13,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 APP_NAME = "nginx-proxy-manager"
-APP_VERSION = "2026.12.00"
+APP_VERSION = "2026.12.03"
 ENV_PATH = Path.home() / ".hermes" / ".env"
 DEFAULT_TIMEOUT = 30.0
 # Issue #8: upstream client timeout, env-configurable (validated positive
