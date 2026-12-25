@@ -108,6 +108,10 @@ def load_server(**env: str):
         f"server_under_test_{next(_load_counter)}", REPO_ROOT / "server.py"
     )
     module = importlib.util.module_from_spec(spec)
+    # Register BEFORE exec: server.py installs its backwards-compatibility
+    # module class (legacy mutable globals -> per-build ServerState) via
+    # sys.modules[__name__].
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
