@@ -51,7 +51,7 @@ For a client that supports the commonly used JSON stdio configuration format:
         "/absolute/path/to/npm-mcp.env",
         "-e",
         "MCP_TRANSPORT=stdio",
-        "ghcr.io/fergnet-ca/npm-mcp-server:latest"
+        "ghcr.io/clsferguson/npm-mcp-server:latest"
       ]
     }
   }
@@ -61,7 +61,7 @@ For a client that supports the commonly used JSON stdio configuration format:
 The client needs access to a running Docker daemon and the Docker CLI. Use an absolute path to your env file. Docker pulls the image if it is not present locally; you can also pull it explicitly:
 
 ```bash
-docker pull ghcr.io/fergnet-ca/npm-mcp-server:latest
+docker pull ghcr.io/clsferguson/npm-mcp-server:latest
 ```
 
 The `-i` flag keeps stdin open; `--rm` removes the container when it exits. Do **not** add `-t` (TTY), `-d` (detach), or a published port. The client's JSON-RPC messages travel directly through the Docker process's standard input and output. The container's lifetime is tied to the MCP client connection.
@@ -111,7 +111,7 @@ curl --fail http://127.0.0.1:8080/health
 Requires Python 3.10+ and the dependencies in [`requirements.txt`](requirements.txt).
 
 ```bash
-git clone https://github.com/fergnet-ca/npm-mcp-server.git
+git clone https://github.com/clsferguson/npm-mcp-server.git
 cd npm-mcp-server
 python -m venv .venv
 . .venv/bin/activate
@@ -139,7 +139,7 @@ stdio is the default. Use `MCP_TRANSPORT=http` with the HTTP settings and token 
 docker build -t npm-mcp-server .
 ```
 
-Replace the registry image in either Docker example with `npm-mcp-server`. Versioned tags are available in [Releases](https://github.com/fergnet-ca/npm-mcp-server/releases) for deployments that need a pinned version.
+Replace the registry image in either Docker example with `npm-mcp-server`. Versioned tags are available in [Releases](https://github.com/clsferguson/npm-mcp-server/releases) for deployments that need a pinned version.
 
 ## Configuration
 
@@ -357,7 +357,7 @@ only `requirements.txt`.
 above, in the runtime-pinned dependency set, inside `python:3.12-slim`. Only
 if it passes does the build job run `scripts/build-release.sh`, which builds
 the image, smoke-tests it (health, bearer rejection, MCP initialize +
-tools/list), pushes `ghcr.io/fergnet-ca/npm-mcp-server:<tag>` and `:latest`,
+tools/list), pushes `ghcr.io/clsferguson/npm-mcp-server:<tag>` and `:latest`,
 and cuts the GitHub release. One image serves both transports — the transport
 is chosen at runtime via `MCP_TRANSPORT`.
 

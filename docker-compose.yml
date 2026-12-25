@@ -2,7 +2,7 @@
 # For stdio, configure the MCP client to launch docker run --rm -i instead.
 services:
   npm-mcp:
-    image: ghcr.io/fergnet-ca/npm-mcp-server:latest
+    image: ghcr.io/clsferguson/npm-mcp-server:latest
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
